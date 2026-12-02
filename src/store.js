@@ -214,6 +214,111 @@ export class Store {
       ? this.one('SELECT id,name FROM legacy_events WHERE id=?', selected.id)
       : this.one('SELECT id,name FROM events WHERE id=? AND archived=0', selected.id);
   }
+  async findBroadcastUsers(input) {
+    const search = input.trim().replace(/^@/, '').slice(0, 100);
+    const columns = `SELECT u.id,u.username,${USER_FULL_NAME} AS full_name FROM users u WHERE u.is_deleted=0 AND u.phone<>''`;
+    if (/^\d+$/.test(search)) {
+      const id = Number(search);
+      return Number.isSafeInteger(id) ? this.all(`${columns} AND u.id=?`, id) : [];
+    }
+    if (search.length < 2) return [];
+    return this.all(`${columns} AND (instr(lower(${USER_FULL_NAME}),lower(?))>0 OR instr(lower(u.username),lower(?))>0)
+      ORDER BY u.id LIMIT 10`, search, search);
+  }
+  async broadcastAudience(input) {
+    if (input?.mode === 'all') return { selector: { mode: 'all' }, label: 'همه کاربران ثبت‌نام‌شده' };
+    if (input?.mode === 'user') {
+      const id = int(input.user_id, 'شناسه کاربر');
+      const user = await this.one("SELECT id,first_name,last_name,full_name FROM users WHERE id=? AND is_deleted=0 AND phone<>''", id);
+      if (!user) throw domainError('INVALID_INPUT', 'حساب ثبت‌نام‌شده پیدا نشد');
+      return { selector: { mode: 'user', user_id: id }, label: `${displayName(user) || 'کاربر'} (${id})` };
+    }
+    if (!['events', 'exclude'].includes(input?.mode) || !Array.isArray(input.event_keys) || input.event_keys.length > 200) {
+      throw domainError('INVALID_INPUT', 'دریافت‌کنندگان را مشخص کنید');
+    }
+    const keys = [...new Set(input.event_keys)].sort();
+    if (!keys.length || keys.some(key => typeof key !== 'string' || !audienceKey(key))) {
+      throw domainError('INVALID_INPUT', 'حداقل یک رویداد معتبر را انتخاب کنید');
+    }
+    const events = await this.all(`SELECT key.value AS audience_key, COALESCE(e.name,l.name) AS name
+      FROM json_each(?) key
+      LEFT JOIN events e ON substr(key.value,1,8)='current:' AND e.id=CAST(substr(key.value,9) AS INTEGER) AND e.archived=0
+      LEFT JOIN legacy_events l ON substr(key.value,1,7)='legacy:' AND l.id=CAST(substr(key.value,8) AS INTEGER)
+      WHERE e.id IS NOT NULL OR l.id IS NOT NULL`, JSON.stringify(keys));
+    if (events.length !== keys.length) throw domainError('INVALID_INPUT', 'یک یا چند رویداد در دسترس نیستند');
+    const names = events.map(event => event.name).join('، ');
+    return { selector: { mode: input.mode, event_keys: keys }, label: input.mode === 'exclude' ? `همه به‌جز ${names}` : names };
+  }
+  async broadcastRecipients(selector, cursor = null, limit = 20) {
+    let where = "u.is_deleted=0 AND u.phone<>''";
+    const values = [];
+    if (selector.mode === 'user') {
+      where += ' AND u.id=?';
+      values.push(selector.user_id);
+    } else if (selector.mode === 'events' || selector.mode === 'exclude') {
+      const events = selector.event_keys.map(audienceKey);
+      const ids = kind => JSON.stringify(events.filter(event => event.kind === kind).map(event => event.id));
+      const membership = `(EXISTS (SELECT 1 FROM orders o WHERE o.user_id=u.id AND o.status='approved'
+          AND o.event_id IN (SELECT value FROM json_each(?)))
+        OR EXISTS (SELECT 1 FROM legacy_event_participants p WHERE p.user_id=u.id
+          AND p.legacy_event_id IN (SELECT value FROM json_each(?))))`;
+      where += selector.mode === 'events' ? ` AND ${membership}` : ` AND NOT ${membership}`;
+      values.push(ids('current'), ids('legacy'));
+    } else if (selector.mode !== 'all') {
+      throw domainError('INVALID_INPUT', 'دریافت‌کنندگان معتبر نیستند');
+    }
+    if (cursor === null) return (await this.one(`SELECT COUNT(*) AS count FROM users u WHERE ${where}`, ...values)).count;
+    return this.all(`SELECT u.id FROM users u WHERE u.id>? AND ${where} ORDER BY u.id LIMIT ?`, cursor, ...values, limit);
+  }
+  async createBroadcast(id, text, audience, scheduledAt, actor) {
+    const selector = JSON.stringify(audience.selector);
+    const job = audience.selector.mode === 'user' ? 'sendMessage' : '__broadcast';
+    const payload = job === 'sendMessage' ? { chat_id: audience.selector.user_id, text }
+      : { text, actor_id: actor, broadcast_id: id, selector: audience.selector };
+    const key = job === 'sendMessage' ? `${id}:direct:${audience.selector.user_id}` : id;
+    const [created] = await this.db.batch([
+      this.stmt(`INSERT INTO broadcast_campaigns(id,actor_id,message,audience_json,audience_label,scheduled_at)
+        SELECT ?,?,?,?,?,? WHERE ? IS NULL OR ?>unixepoch() ON CONFLICT(id) DO NOTHING`, id, actor, text, selector, audience.label,
+        scheduledAt, scheduledAt, scheduledAt),
+      this.stmt(`INSERT INTO outbox(id,method,payload,dedupe_key,available_at,campaign_id)
+        SELECT ?,?,?,?,COALESCE(?,unixepoch()),? WHERE changes()>0`, crypto.randomUUID(), job, JSON.stringify(payload), key, scheduledAt, id),
+      this.stmt(`INSERT INTO audit_log(actor_id,action,target,details_json)
+        SELECT ?,'broadcast',?,? WHERE changes()>0`, actor, id, JSON.stringify({ audience: audience.selector, scheduled_at: scheduledAt })),
+    ]);
+    if (!created.meta.changes) {
+      const existing = await this.one(`SELECT 1 FROM broadcast_campaigns WHERE id=? AND actor_id=? AND message=?
+        AND audience_json=? AND scheduled_at IS ?`, id, actor, text, selector, scheduledAt);
+      if (!existing) throw domainError('BROADCAST_CONFLICT', 'زمان ارسال گذشته است یا درخواست ارسال تغییر کرده است');
+    }
+    return { queued: true, id };
+  }
+  async listBroadcasts({ limit = 20, offset = 0 } = {}) {
+    const rows = await this.all(`SELECT c.id,c.message,c.audience_label,c.created_at,c.scheduled_at,c.cancelled_at,c.completed_at,
+      COALESCE(c.summary_json,(SELECT json_object(
+        'sent', COUNT(*) FILTER (WHERE o.method='sendMessage' AND o.status='sent'),
+        'failed', COUNT(*) FILTER (WHERE o.method='sendMessage' AND o.status='failed'),
+        'cancelled', COUNT(*) FILTER (WHERE o.method='sendMessage' AND o.status='cancelled'),
+        'pending', COUNT(*) FILTER (WHERE o.method='sendMessage' AND o.status='pending'),
+        'processing', COUNT(*) FILTER (WHERE o.method='sendMessage' AND o.status='processing'),
+        'failed_pages', COUNT(*) FILTER (WHERE o.method='__broadcast' AND o.status='failed'))
+        FROM outbox o WHERE o.campaign_id=c.id)) AS summary
+      FROM broadcast_campaigns c ORDER BY c.created_at DESC,c.id DESC LIMIT ? OFFSET ?`, ...paging(Math.min(limit, 50), offset));
+    return rows.map(({ summary, ...row }) => ({ ...row, ...JSON.parse(summary) }));
+  }
+  async cancelBroadcast(id, actor) {
+    const [cancelled] = await this.db.batch([
+      this.stmt(`UPDATE broadcast_campaigns SET cancelled_at=unixepoch()
+        WHERE id=? AND completed_at IS NULL AND cancelled_at IS NULL`, id),
+      this.stmt(`INSERT INTO audit_log(actor_id,action,target)
+        SELECT ?,'broadcast.cancel',? WHERE changes()>0`, actor, id),
+      this.stmt(`UPDATE outbox SET status='cancelled',lease_until=0
+        WHERE campaign_id=? AND status='pending' AND changes()>0`, id),
+    ]);
+    if (!cancelled.meta.changes && !await this.one('SELECT 1 FROM broadcast_campaigns WHERE id=? AND cancelled_at IS NOT NULL', id)) {
+      throw domainError('BROADCAST_CANNOT_CANCEL', 'این ارسال در صف نیست یا به پایان رسیده است');
+    }
+    return { cancelled: true };
+  }
   async getState(userId) {
     const row = await this.one('SELECT * FROM conversation_states WHERE user_id=?', Number(userId));
     return row ? { ...row, data: parse(row.data_json) } : null;

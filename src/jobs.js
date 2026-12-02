@@ -7,13 +7,20 @@ import { telegramFetch } from './telegram-api.js';
 
 const changes = result => result.meta?.changes || 0;
 const receiptDeliveryUnconfirmed = 'Receipt delivery unconfirmed. Review the receipt in the admin panel.';
+const broadcastDeliveryUnconfirmed = 'Telegram delivery unconfirmed';
 const criticalInboxReserve = 32;
 const criticalStreamReserve = 2;
 const outboxSoftLimit = 1024;
 const activeOutbox = "status IN ('pending','processing')";
 const outboxHasRoom = "NOT EXISTS (SELECT 1 FROM queue_control WHERE name='outbox' AND paused=1)";
-export const outboxMetricsQuery = `SELECT COUNT(*) AS depth,COALESCE(unixepoch()-MIN(created_at),0) AS age
-  FROM (SELECT created_at FROM outbox INDEXED BY outbox_active WHERE ${activeOutbox} ORDER BY created_at LIMIT ${outboxSoftLimit})`;
+export const outboxMetricsQuery = `WITH ordinary AS (
+  SELECT created_at AS queued_at FROM outbox WHERE campaign_id IS NULL AND ${activeOutbox} ORDER BY created_at LIMIT ${outboxSoftLimit}
+), campaign AS (
+  SELECT available_at AS queued_at FROM outbox WHERE campaign_id IS NOT NULL AND ${activeOutbox}
+    AND available_at<=unixepoch() ORDER BY available_at LIMIT ${outboxSoftLimit}
+)
+SELECT MIN(COUNT(*),${outboxSoftLimit}) AS depth,COALESCE(unixepoch()-MIN(queued_at),0) AS age
+FROM (SELECT queued_at FROM ordinary UNION ALL SELECT queued_at FROM campaign)`;
 
 export async function refreshOutboxPressure(env, depth) {
   const paused = Number(depth >= outboxSoftLimit);
@@ -146,13 +153,18 @@ async function broadcast(job, env) {
     ? `SELECT DISTINCT u.id FROM users u JOIN orders o ON o.user_id=u.id WHERE u.id>? AND u.phone<>'' AND o.event_id=? AND o.status='approved' ORDER BY u.id LIMIT 20`
     : `SELECT id FROM users WHERE id>? AND phone<>'' ORDER BY id LIMIT 20`;
   const args = legacyAudience ? [cursor, Number(legacyAudience[1])] : eventId ? [cursor, Number(eventId)] : [cursor];
-  const rows = (await env.DB.prepare(query).bind(...args).all()).results;
-  const statements = rows.map((row, index) => env.DB.prepare(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key,available_at) VALUES(?,?,?,?,?)`)
-    .bind(crypto.randomUUID(), 'sendMessage', JSON.stringify({ chat_id: row.id, text: data.text }), `${data.broadcast_id || job.id}:user:${row.id}`, now() + Math.floor(index / 10)));
+  const rows = job.campaign_id
+    ? await new Store(env.DB).broadcastRecipients(data.selector, cursor)
+    : (await env.DB.prepare(query).bind(...args).all()).results;
+  const enqueue = 'INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key,available_at,campaign_id) VALUES(?,?,?,?,?,?)';
+  const statements = rows.map((row, index) => env.DB.prepare(enqueue)
+    .bind(crypto.randomUUID(), 'sendMessage', JSON.stringify({ chat_id: row.id, text: data.text }),
+      `${data.broadcast_id || job.id}:user:${row.id}`, now() + Math.floor(index / 10), job.campaign_id));
   if (rows.length === 20) {
     const last = rows.at(-1).id;
-    statements.push(env.DB.prepare('INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key,available_at) VALUES(?,?,?,?,?)')
-      .bind(crypto.randomUUID(), '__broadcast', JSON.stringify({ ...data, broadcast_id: data.broadcast_id || job.id, cursor: last }), `${data.broadcast_id || job.id}:page:${last}`, now() + 3));
+    statements.push(env.DB.prepare(enqueue)
+      .bind(crypto.randomUUID(), '__broadcast', JSON.stringify({ ...data, broadcast_id: data.broadcast_id || job.id, cursor: last }),
+        `${data.broadcast_id || job.id}:page:${last}`, now() + 3, job.campaign_id));
   }
   if (statements.length) await env.DB.batch(statements);
 }
@@ -234,7 +246,7 @@ export async function processOutbox(env, limit = 8, lane = null) {
     ? `AND (method<>'__broadcast' OR ${outboxHasRoom})` : '';
   for (let i = 0; i < limit && !env.JOBS_STOPPING?.(); i++) {
     const at = now();
-    // A timed-out receipt send or an expired send lease may already have posted the media.
+    // An expired send lease can mean Telegram already received a receipt or a campaign message.
     const job = await env.DB.prepare(`WITH pending AS (
       SELECT id,available_at,created_at FROM outbox ${pendingIndex}
       WHERE status='pending' AND available_at<=? ${laneFilter} ${backpressure}
@@ -246,20 +258,25 @@ export async function processOutbox(env, limit = 8, lane = null) {
     ), candidate AS (
       SELECT * FROM pending UNION ALL SELECT * FROM expired ORDER BY available_at,created_at,id LIMIT 1
     ), next_job AS MATERIALIZED (
-      SELECT id, method IN ('sendPhoto','sendDocument') AND COALESCE(dedupe_key,'') LIKE 'receipt:%'
-        AND (status='processing' OR (last_error IS NOT NULL AND last_error NOT LIKE 'Telegram 429:%')) AS uncertain_receipt
-      FROM outbox WHERE id=(SELECT id FROM candidate)
+      SELECT o.id, o.method IN ('sendPhoto','sendDocument') AND COALESCE(o.dedupe_key,'') LIKE 'receipt:%'
+        AND (o.status='processing' OR (o.last_error IS NOT NULL AND o.last_error NOT LIKE 'Telegram 429:%')) AS uncertain_receipt,
+        o.campaign_id IS NOT NULL AND o.method='sendMessage' AND o.status='processing' AS uncertain_broadcast,
+        c.cancelled_at IS NOT NULL OR (o.campaign_id IS NOT NULL AND o.method='sendMessage' AND NOT EXISTS (
+          SELECT 1 FROM users WHERE id=json_extract(o.payload,'$.chat_id') AND is_deleted=0 AND phone<>''
+        )) AS cancelled_campaign
+      FROM outbox o LEFT JOIN broadcast_campaigns c ON c.id=o.campaign_id WHERE o.id=(SELECT id FROM candidate)
     )
     UPDATE outbox SET
-      status=CASE WHEN next_job.uncertain_receipt THEN 'failed' ELSE 'processing' END,
-      lease_until=CASE WHEN next_job.uncertain_receipt THEN 0 ELSE ? END,
-      attempts=attempts + (NOT next_job.uncertain_receipt),
-      last_error=CASE WHEN next_job.uncertain_receipt THEN ? ELSE last_error END
+      status=CASE WHEN next_job.cancelled_campaign THEN 'cancelled'
+        WHEN next_job.uncertain_receipt OR next_job.uncertain_broadcast THEN 'failed' ELSE 'processing' END,
+      lease_until=CASE WHEN next_job.cancelled_campaign OR next_job.uncertain_receipt OR next_job.uncertain_broadcast THEN 0 ELSE ? END,
+      attempts=attempts + (NOT (next_job.cancelled_campaign OR next_job.uncertain_receipt OR next_job.uncertain_broadcast)),
+      last_error=CASE WHEN next_job.uncertain_receipt THEN ? WHEN next_job.uncertain_broadcast THEN ? ELSE last_error END
     FROM next_job WHERE outbox.id=next_job.id ${concurrencyGuard} RETURNING *`)
-      .bind(at, ...laneArgs, at, ...laneArgs, at + 90, receiptDeliveryUnconfirmed,
+      .bind(at, ...laneArgs, at, ...laneArgs, at + 90, receiptDeliveryUnconfirmed, broadcastDeliveryUnconfirmed,
         ...(env.OUTBOX_LANE_CONCURRENCY ? [at, ...laneArgs, env.OUTBOX_LANE_CONCURRENCY] : [])).first();
     if (!job) return;
-    if (job.status === 'failed') continue;
+    if (job.status !== 'processing') continue;
     const receiptDelivery = job.dedupe_key?.startsWith('receipt:') && ['sendPhoto', 'sendDocument'].includes(job.method);
     const editingPoster = job.method === 'editMessageMedia';
     let payload;
@@ -298,8 +315,9 @@ export async function processOutbox(env, limit = 8, lane = null) {
       await env.DB.prepare("UPDATE outbox SET status='sent',sent_at=?,last_error=NULL WHERE id=? AND lease_until=?").bind(now(), job.id, job.lease_until).run();
     } catch (error) {
       const uncertainReceipt = receiptDelivery && !error.permanent && !error.safeToRetry;
+      const uncertainBroadcast = job.campaign_id && job.method === 'sendMessage' && !error.permanent && !error.safeToRetry;
       const posterRetryExhausted = payload?._optionalPoster && (!error.safeToRetry || job.attempts >= 2);
-      const failed = uncertainReceipt || error.permanent || posterRetryExhausted || job.attempts >= (editingPoster ? 3 : 10);
+      const failed = uncertainReceipt || uncertainBroadcast || error.permanent || posterRetryExhausted || job.attempts >= (editingPoster ? 3 : 10);
       if (job.method === 'sendPhoto' && payload?._fallbackToText && (error.invalidPhoto || (!error.permanent && !error.safeToRetry))) {
         const { chat_id, caption: text, reply_markup } = payload;
         await env.DB.prepare(`UPDATE outbox SET method='sendMessage',payload=?,status='pending',
@@ -308,9 +326,12 @@ export async function processOutbox(env, limit = 8, lane = null) {
         continue;
       }
       const detail = cleanError(error, env);
-      await env.DB.prepare('UPDATE outbox SET status=?,available_at=?,last_error=? WHERE id=? AND lease_until=?')
-        .bind(failed ? 'failed' : 'pending', now() + Math.max(2, Number(error.retryAfter || Math.min(3600, 2 ** job.attempts * 3))),
-          uncertainReceipt ? `${receiptDeliveryUnconfirmed} ${detail}` : detail, job.id, job.lease_until).run();
+      await env.DB.prepare(`UPDATE outbox SET status=CASE WHEN ?='pending' AND EXISTS (
+        SELECT 1 FROM broadcast_campaigns WHERE id=outbox.campaign_id AND cancelled_at IS NOT NULL
+      ) THEN 'cancelled' ELSE ? END,available_at=?,last_error=? WHERE id=? AND lease_until=?`)
+        .bind(failed ? 'failed' : 'pending', failed ? 'failed' : 'pending', now() + Math.max(2, Number(error.retryAfter || Math.min(3600, 2 ** job.attempts * 3))),
+          uncertainReceipt ? `${receiptDeliveryUnconfirmed} ${detail}` : uncertainBroadcast ? `${broadcastDeliveryUnconfirmed}: ${detail}` : detail,
+          job.id, job.lease_until).run();
     }
   }
 }
@@ -323,26 +344,31 @@ export async function maintenance(env, at = new Date()) {
     env.DB.prepare(`DELETE FROM inbox WHERE update_id IN (SELECT update_id FROM inbox INDEXED BY inbox_retention
       WHERE status='done' AND processed_at<? ORDER BY processed_at LIMIT 150)`).bind(now() - 7 * 86400),
     env.DB.prepare(`DELETE FROM outbox WHERE id IN (SELECT id FROM outbox INDEXED BY outbox_retention
-      WHERE status='sent' AND sent_at<? ORDER BY sent_at LIMIT 150)`).bind(now() - 7 * 86400),
+      WHERE status='sent' AND sent_at<? AND (campaign_id IS NULL OR EXISTS (SELECT 1 FROM broadcast_campaigns
+        WHERE id=outbox.campaign_id AND completed_at IS NOT NULL)) ORDER BY sent_at LIMIT 150)`).bind(now() - 7 * 86400),
     env.DB.prepare(`DELETE FROM inbox WHERE update_id IN (SELECT update_id FROM inbox INDEXED BY inbox_failed_retention
       WHERE status='failed' AND created_at<? ORDER BY created_at LIMIT 60)`).bind(now() - 30 * 86400),
     env.DB.prepare(`DELETE FROM outbox WHERE id IN (SELECT id FROM outbox INDEXED BY outbox_failed_retention
       WHERE status='failed' AND created_at<? AND (dedupe_key IS NULL OR (dedupe_key NOT LIKE 'receipt:%'
         AND dedupe_key NOT LIKE 'late-payment:%' AND dedupe_key NOT LIKE 'support-reply:%'))
+      AND (campaign_id IS NULL OR EXISTS (SELECT 1 FROM broadcast_campaigns WHERE id=outbox.campaign_id AND completed_at IS NOT NULL))
       ORDER BY created_at LIMIT 60)`).bind(now() - 30 * 86400),
+    env.DB.prepare(`DELETE FROM outbox WHERE id IN (SELECT id FROM outbox INDEXED BY outbox_cancelled_retention
+      WHERE status='cancelled' AND created_at<? AND EXISTS (SELECT 1 FROM broadcast_campaigns
+        WHERE id=outbox.campaign_id AND completed_at IS NOT NULL) ORDER BY created_at LIMIT 60)`).bind(now() - 7 * 86400),
   ]);
   // Queue once per UTC day on the first cron run, even if the midnight run was delayed.
   if (env.BACKUP_CHAT || env.S3_BUCKET) {
     await store.enqueue('__backup', {}, `backup:${at.toISOString().slice(0, 10)}`);
   }
 }
-export async function runJobs(env, { maintenance: maintain = false, inboxLimit = 1, streamKey = null } = {}) {
+export async function runJobs(env, { maintenance: maintain = false, inboxLimit = 1, streamKey = null, bulkLimit = 1 } = {}) {
   if (maintain) await maintenance(env);
   await processInbox(env, inboxLimit, streamKey);
   if (env.QUEUE_LANES) {
     await Promise.all([
       processOutbox(env, 4, 'interactive'), processOutbox(env, 1, 'media'),
-      processOutbox(env, 1, 'poster'), processOutbox(env, 1, 'bulk'),
+      processOutbox(env, 1, 'poster'), processOutbox(env, bulkLimit, 'bulk'),
     ]);
     return;
   }
