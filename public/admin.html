@@ -166,17 +166,42 @@
       <section id="view-users" data-panel="users" hidden><div class="toolbar participants-toolbar"><label>جستجوی شرکت‌کننده<input id="users-search" type="search" maxlength="100" autocomplete="off" placeholder="نام، شناسه، تلفن، دانشکده یا رشته"></label><label>دسته‌بندی بر اساس رویداد<select id="users-event" class="audience-event-filter" data-all-label="همه شرکت‌کنندگان"></select></label><div class="actions"><a class="button secondary" href="/api/export/users">CSV همهٔ کاربران</a><a id="export-confirmed-users" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a></div></div><div id="users-list"></div></section>
       <section id="view-broadcast" data-panel="broadcast" hidden>
         <form id="broadcast-form" class="panel form-panel narrow">
-          <p class="eyebrow">ارتباط با شرکت‌کنندگان</p>
           <h2>ارسال اطلاعیه</h2>
-          <label>دریافت‌کنندگان
-            <select name="audience_key" class="audience-event-filter" data-all-label="همه کاربران ثبت‌نام‌شده" data-placeholder="دریافت‌کنندگان را انتخاب کنید" required></select>
-            <small>انتخاب رویداد فقط به دارندگان بلیت تأییدشده همان رویداد پیام می‌فرستد؛ رویدادهای قدیمی هم در فهرست هستند</small>
+          <label for="broadcast-mode">دریافت‌کنندگان
+            <select id="broadcast-mode" required>
+              <option value="">گیرنده را انتخاب کنید</option>
+              <option value="all">همهٔ کاربران ثبت‌نام‌شده</option>
+              <option value="events">ثبت‌نام قطعی در رویدادهای انتخابی</option>
+              <option value="exclude">همه به‌جز ثبت‌نام قطعی در رویدادهای انتخابی</option>
+              <option value="user">یک کاربر</option>
+            </select>
           </label>
+          <fieldset id="broadcast-event-fields" class="broadcast-fields" hidden>
+            <legend>رویدادها</legend>
+            <label>جستجوی رویداد<input id="broadcast-event-search" type="search" maxlength="100"></label>
+            <p id="broadcast-event-count" class="muted" role="status"></p>
+            <div id="broadcast-events" class="broadcast-options"></div>
+          </fieldset>
+          <fieldset id="broadcast-user-fields" class="broadcast-fields" hidden>
+            <legend>کاربر</legend>
+            <label for="broadcast-user-search">نام، نام کاربری یا شناسهٔ تلگرام</label>
+            <div class="jalali-input-row"><input id="broadcast-user-search" type="search" autocomplete="off" maxlength="100"><button id="broadcast-find-user" class="button secondary" type="button">جستجو</button></div>
+            <div id="broadcast-users" class="broadcast-options"></div>
+          </fieldset>
+          <div class="form-actions"><button id="broadcast-preview" class="button secondary" type="button">بررسی گیرنده‌ها</button><span id="broadcast-audience-result" class="broadcast-audience-result" role="status"></span></div>
           <label>متن پیام<textarea name="text" rows="7" required maxlength="3500"></textarea></label>
-          <label class="check"><input name="confirm" type="checkbox" required>متن و دریافت‌کنندگان را بررسی کردم و ارسال شود</label>
-          <div class="form-actions"><button class="button" type="submit">ثبت در صف ارسال</button></div>
+          <label>زمان ارسال<select id="broadcast-when"><option value="now">ارسال اکنون</option><option value="later">زمان‌بندی</option></select></label>
+          <div id="broadcast-schedule" class="form-grid broadcast-fields" hidden>
+            <div><label for="broadcast-date">تاریخ شمسی</label><div class="jalali-input-row"><input id="broadcast-date" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="broadcast-date-open" class="button secondary" type="button">انتخاب تاریخ</button></div></div>
+            <div><label for="broadcast-time">ساعت تهران</label><div class="jalali-input-row"><input id="broadcast-time" dir="ltr" readonly aria-haspopup="dialog" aria-controls="time-dialog"><button id="broadcast-time-open" class="button secondary" type="button">انتخاب ساعت</button></div></div>
+            <small class="full">فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.</small>
+          </div>
+          <label class="check"><input name="confirm" type="checkbox" required>متن، گیرنده‌ها و زمان ارسال را بررسی کردم</label>
+          <div class="form-actions"><button id="broadcast-submit" class="button" type="submit">ثبت در صف ارسال</button></div>
           <p id="broadcast-result" role="status"></p>
         </form>
+        <div class="section-heading"><h2>تاریخچهٔ ارسال‌ها</h2><button id="broadcast-refresh" class="button secondary small" type="button">به‌روزرسانی</button></div>
+        <div id="broadcast-history"></div>
       </section>
       <section id="view-admins" data-panel="admins" hidden><form id="admin-form" class="panel form-panel"><h2>افزودن مدیر</h2><div class="form-grid"><label>شناسه عددی تلگرام<input name="user_id" inputmode="numeric" pattern="[0-9]+" required></label><label>سطح دسترسی<select name="role"><option value="admin">مدیر رویدادها</option><option value="checkin">فقط ثبت ورود</option></select></label></div><p class="muted">کاربر باید قبلا ربات را در گفتگوی خصوصی شروع کرده باشد</p><button class="button" type="submit">ثبت دسترسی</button></form><div id="admins-list"></div></section>
       <section id="view-settings" data-panel="settings" hidden>

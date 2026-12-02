@@ -22,7 +22,7 @@ async function scheduledJobs(env) {
   await refreshOutboxPressure(env, outgoing.depth);
   const alert = incoming.depth >= 128 || incoming.age >= 60 || outgoing.age >= 120;
   (alert ? console.warn : console.info)(JSON.stringify({ event: 'queue_metrics', alert, inbox: incoming, outbox: outgoing }));
-  await runJobs(queueEnv(env), { maintenance: true, inboxLimit: 8 });
+  await runJobs(queueEnv(env), { maintenance: true, inboxLimit: 8, bulkLimit: incoming.depth ? 1 : 8 });
 }
 
 export default {

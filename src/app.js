@@ -254,8 +254,26 @@ async function api(request, env, store, url) {
     const nav = `<p class="print-help">صفحه از ردیف ${offset + 1} تا ${offset + tickets.length}<br>فقط بلیتهای تایید شده چاپ میشوند<br>برای ذخیره PDF یا چاپ از گزینه چاپ مرورگر استفاده کنید<br>${offset > 0 ? `<a href="${route}${Math.max(0, offset - limit)}">صفحه قبل</a> ` : ''}${tickets.length === limit ? `<a href="${route}${offset + limit}">صفحه بعد</a>` : ''}</p>`;
     return html(page(nav + tickets.filter(t => t.order_status === 'approved').map(t => ticketHTML(t, env, true)).join(''), 'چاپ بلیت'));
   }
+  if (path === '/api/broadcast' && method === 'GET') return json(await store.listBroadcasts(pagination(url)));
+  if (path === '/api/broadcast/users' && method === 'GET') return json(await store.findBroadcastUsers(url.searchParams.get('search') || ''));
+  if (path === '/api/broadcast/preview' && method === 'POST') {
+    const data = await body(request, 16384);
+    const audience = await store.broadcastAudience(data?.audience);
+    return json({ count: await store.broadcastRecipients(audience.selector), label: audience.label });
+  }
+  const cancelBroadcast = /^\/api\/broadcast\/([a-f0-9-]{36})\/cancel$/.exec(path);
+  if (cancelBroadcast && method === 'POST') return json(await store.cancelBroadcast(cancelBroadcast[1], session.user_id));
   if (path === '/api/broadcast' && method === 'POST') {
-    const data = await body(request); if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 3500) fail('متن پیام باید بین یک تا ۳۵۰۰ نویسه باشد');
+    const data = await body(request, 32768); if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 3500) fail('متن پیام باید بین یک تا ۳۵۰۰ نویسه باشد');
+    if (Object.hasOwn(data, 'audience')) {
+      const { request_id: id, scheduled_at: scheduledAt = null } = data;
+      if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) fail('شناسهٔ ارسال معتبر نیست');
+      if (scheduledAt !== null && (!Number.isSafeInteger(scheduledAt) || scheduledAt < 1 || scheduledAt > 253402300799)) {
+        fail('زمان ارسال معتبر نیست');
+      }
+      const audience = await store.broadcastAudience(data.audience);
+      return json(await store.createBroadcast(id, data.text.trim(), audience, scheduledAt, session.user_id), 202);
+    }
     if (data.audience_key && !await store.getAudienceEvent(data.audience_key)) fail('دسته رویداد پیدا نشد');
     if (data.event_id && !await store.getEvent(Number(data.event_id))) fail('رویداد پیدا نشد');
     const id = crypto.randomUUID();

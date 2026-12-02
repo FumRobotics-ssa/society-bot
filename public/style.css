@@ -249,3 +249,26 @@ select{
 .poster-preview-wrap{display:flex;align-items:center;gap:14px;margin-top:8px;padding:10px 14px;background:#0f131a;border:1px dashed #74a2f055;border-radius:8px}
 .event-poster-preview{max-width:140px;max-height:140px;object-fit:contain;border-radius:6px;background:#191919;border:1px solid #74a2f044}
 .event-card-poster-thumb{display:block;width:100%;max-height:180px;object-fit:cover;border-radius:8px;margin:0 0 16px;border:1px solid #74a2f033;background:#0f131a}
+
+.broadcast-fields {
+  margin: 14px 0 0;
+  padding: 14px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.broadcast-options {
+  display: grid;
+  gap: 7px;
+  max-height: 220px;
+  overflow: auto;
+}
+.broadcast-options:not(:empty) { margin-top: 10px; }
+#broadcast-event-count { margin: 8px 0 0; }
+#broadcast-result { margin: 14px 0 0; }
+#broadcast-result:empty { display: none; }
+.broadcast-audience-result, .broadcast-history-audience { overflow-wrap: anywhere; }
+.broadcast-history-audience, .broadcast-message { display: block; min-width: 145px; max-width: 270px; white-space: normal; }
+.broadcast-message summary { cursor: pointer; overflow-wrap: anywhere; }
+.broadcast-message p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 700px) { #broadcast-schedule { grid-template-columns: 1fr; } }

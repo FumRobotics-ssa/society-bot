@@ -2,7 +2,8 @@ import { formatEventSchedule, formatJalaliDate, jalaliFirstWeekday, jalaliMonthL
 
 /* Admin credentials live only in an HttpOnly server session; no persistent browser tokens. */
 const $ = (id) => document.getElementById(id);
-const state = { me: null, view: 'overview', events: [], audienceEvents: [], places: [], camera: null, timer: null, loading: 0, pages: { orders: 0, tickets: 0, users: 0, support: 0, abuseBlocks: 0 } };
+const state = { me: null, view: 'overview', events: [], audienceEvents: [], places: [], camera: null, timer: null, loading: 0, pages: { orders: 0, tickets: 0, users: 0, support: 0, broadcast: 0, abuseBlocks: 0 } };
+const broadcast = { eventKeys: new Set(), userId: null, preview: null, request: null };
 const titles = { overview: 'نمای کلی', events: 'رویدادها', places: 'مکان‌ها', orders: 'بررسی پرداخت‌ها', support: 'تیکت‌های پشتیبانی', tickets: 'بلیت‌ها', checkin: 'ثبت ورود', users: 'شرکت‌کنندگان', broadcast: 'پیام‌رسانی', admins: 'مدیران', settings: 'داده‌ها و پشتیبان' };
 const supportStatuses = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ کاربر', closed: 'بسته' };
 const statusNames = { pending: 'در انتظار بررسی', pending_payment: 'در انتظار پرداخت', reserved: 'رزروشده', confirmed: 'تأییدشده', completed: 'تکمیل‌شده', paid: 'پرداخت‌شده', approved: 'تأییدشده', rejected: 'ردشده', cancelled: 'لغوشده', expired: 'منقضی‌شده', attended: 'واردشده', issued: 'صادرشده', valid: 'معتبر', active: 'فعال' };
@@ -98,6 +99,7 @@ function renderJalaliCalendar(focusDay = null) {
 }
 function chooseJalaliDate(day) {
   dateInput.value = formatJalaliDate({ year: calendar.year, month: calendar.month, day });
+  dateInput.dispatchEvent(new Event('change', { bubbles: true }));
   $('jalali-dialog').close();
   dateInput.focus();
 }
@@ -138,6 +140,7 @@ function openTimePicker(input) {
 }
 function chooseTime() {
   timeInput.value = persianNumber(`${$('time-hour').value}:${$('time-minute').value}`);
+  timeInput.dispatchEvent(new Event('change', { bubbles: true }));
   $('time-dialog').close();
   timeInput.focus();
 }
@@ -280,10 +283,10 @@ async function allAudienceEvents() {
     if (page.length < 200) return events;
   }
 }
-function pager(container, key, count) {
+function pager(container, key, count, loadPage = load) {
   const row = el('div', null, 'pagination');
-  const previous = button('صفحه قبل', async () => { state.pages[key] = Math.max(0, state.pages[key] - 1); await load(); });
-  const next = button('صفحه بعد', async () => { state.pages[key] += 1; await load(); });
+  const previous = button('صفحه قبل', async () => { state.pages[key] = Math.max(0, state.pages[key] - 1); await loadPage(); });
+  const next = button('صفحه بعد', async () => { state.pages[key] += 1; await loadPage(); });
   previous.disabled = state.pages[key] === 0;
   next.disabled = count < 50;
   row.append(previous, el('span', 'صفحه ' + number(state.pages[key] + 1), 'muted'), next);
@@ -641,11 +644,117 @@ async function showTelegramAbuseBlocks() {
   }));
   if (data.length >= 50 || state.pages.abuseBlocks > 0) pager(list, 'abuseBlocks', data.length);
 }
+function broadcastAudience() {
+  const mode = $('broadcast-mode').value;
+  if (mode === 'all') return { mode };
+  if (mode === 'user' && broadcast.userId) return { mode, user_id: broadcast.userId };
+  if (['events', 'exclude'].includes(mode) && broadcast.eventKeys.size) return { mode, event_keys: [...broadcast.eventKeys].sort() };
+  return null;
+}
+function invalidateBroadcastPreview() {
+  broadcast.preview = null;
+  $('broadcast-audience-result').textContent = '';
+  $('broadcast-form').elements.confirm.checked = false;
+}
+function renderBroadcastEvents() {
+  const search = $('broadcast-event-search').value.trim().toLowerCase();
+  const count = $('broadcast-event-count');
+  count.textContent = `${number(broadcast.eventKeys.size)} رویداد انتخاب شده`;
+  const matches = state.audienceEvents.filter(item => item.name.toLowerCase().includes(search));
+  $('broadcast-events').replaceChildren(...matches.map(item => {
+    const label = el('label', null, 'check');
+    const input = el('input');
+    input.type = 'checkbox'; input.checked = broadcast.eventKeys.has(item.audience_key);
+    input.addEventListener('change', () => {
+      if (input.checked && broadcast.eventKeys.size >= 200) {
+        input.checked = false;
+        return toast('حداکثر ۲۰۰ رویداد را می‌توان انتخاب کرد');
+      }
+      if (input.checked) broadcast.eventKeys.add(item.audience_key);
+      else broadcast.eventKeys.delete(item.audience_key);
+      count.textContent = `${number(broadcast.eventKeys.size)} رویداد انتخاب شده`;
+      invalidateBroadcastPreview();
+    });
+    const old = item.kind === 'legacy' ? ' · قدیمی' : '';
+    label.append(input, el('span', item.name + old));
+    return label;
+  }));
+  if (!matches.length) $('broadcast-events').append(el('span', 'رویدادی پیدا نشد', 'muted'));
+}
+function showBroadcastFields() {
+  const mode = $('broadcast-mode').value;
+  const later = $('broadcast-when').value === 'later';
+  $('broadcast-event-fields').hidden = !['events', 'exclude'].includes(mode);
+  $('broadcast-user-fields').hidden = mode !== 'user';
+  $('broadcast-schedule').hidden = !later;
+  $('broadcast-submit').textContent = later ? 'ثبت زمان‌بندی' : 'ثبت در صف ارسال';
+}
+async function findBroadcastUser() {
+  const search = latinNumber($('broadcast-user-search').value.trim());
+  if (!/^\d+$/.test(search) && search.replace(/^@/, '').length < 2) throw new Error('حداقل دو نویسه برای جستجو وارد کنید');
+  const rows = await api(query('/api/broadcast/users', { search }));
+  if (latinNumber($('broadcast-user-search').value.trim()) !== search) return;
+  const list = $('broadcast-users');
+  list.replaceChildren(...rows.map(user => {
+    const label = el('label', null, 'check');
+    const input = el('input');
+    input.type = 'radio'; input.name = 'broadcast_recipient'; input.value = user.id;
+    input.checked = broadcast.userId === user.id;
+    input.addEventListener('change', () => { broadcast.userId = user.id; invalidateBroadcastPreview(); });
+    label.append(input, el('span', `${person(user)}${user.username ? ` · @${user.username}` : ''} · ${user.id}`));
+    return label;
+  }));
+  if (!rows.length) list.append(el('span', 'کاربر ثبت‌نام‌شده‌ای پیدا نشد', 'muted'));
+}
+async function previewBroadcast() {
+  const audience = broadcastAudience();
+  if (!audience) throw new Error('گیرنده یا رویدادهای موردنظر را انتخاب کنید');
+  const key = JSON.stringify(audience);
+  const preview = await api('/api/broadcast/preview', { method: 'POST', body: { audience } });
+  if (key !== JSON.stringify(broadcastAudience())) return;
+  broadcast.preview = { ...preview, key };
+  $('broadcast-audience-result').textContent = `${number(preview.count)} گیرنده · ${preview.label}`;
+}
+function broadcastStatus(row) {
+  if (row.cancelled_at) return el('span', 'لغوشده', 'badge error');
+  if (row.completed_at) {
+    if (row.failed || row.failed_pages) return el('span', 'پایان با خطا', 'badge error');
+    return el('span', row.sent ? 'ارسال شد' : 'بدون گیرنده', 'badge');
+  }
+  if (row.scheduled_at && row.scheduled_at * 1000 > Date.now()) return el('span', 'زمان‌بندی‌شده', 'badge warn');
+  return el('span', row.sent || row.processing ? 'در حال ارسال' : 'در صف', 'badge warn');
+}
+async function showBroadcastHistory() {
+  const rows = await api(query('/api/broadcast', { limit: 50, offset: state.pages.broadcast * 50 }));
+  const list = $('broadcast-history');
+  if (!rows.length) empty(list, 'در این صفحه ارسالی ثبت نشده است');
+  else table(list, ['پیام', 'گیرنده‌ها', 'زمان ثبت', 'زمان ارسال', 'وضعیت', 'ارسال‌شده', 'در صف', 'ناموفق یا تأییدنشده', 'لغوشده', ''], rows.map(row => {
+    const message = el('details', null, 'broadcast-message');
+    const excerpt = row.message.trim().split('\n')[0];
+    message.append(el('summary', excerpt.length > 64 ? excerpt.slice(0, 64) + '…' : excerpt), el('p', row.message));
+    const failed = el('span', number(row.failed));
+    if (row.failed_pages) failed.append(el('small', 'خطا در ساخت بخشی از فهرست ارسال'));
+    const cancel = row.cancelled_at || row.completed_at ? null : button('لغو ارسال', async () => {
+      if (!confirm('ارسال پیام‌های باقی‌مانده لغو شود؟ پیام در حال ارسال ممکن است به گیرنده برسد.')) return;
+      await api('/api/broadcast/' + row.id + '/cancel', { method: 'POST' });
+      toast('ارسال‌های باقی‌مانده لغو شدند');
+      await showBroadcastHistory();
+    });
+    const queued = row.pending + row.processing;
+    const time = el('span', row.scheduled_at ? date(row.scheduled_at) : 'ارسال فوری');
+    if (row.cancelled_at) time.append(el('small', `لغو ${date(row.cancelled_at)}`));
+    else if (row.completed_at) time.append(el('small', `پایان ${date(row.completed_at)}`));
+    return [message, el('span', row.audience_label, 'broadcast-history-audience'), date(row.created_at),
+      time, broadcastStatus(row), number(row.sent),
+      !queued && !row.completed_at ? '—' : number(queued), failed, number(row.cancelled), cancel];
+  }));
+  if (rows.length >= 50 || state.pages.broadcast > 0) pager(list, 'broadcast', rows.length, showBroadcastHistory);
+}
 async function load() {
   const id = ++state.loading;
   $('loading').hidden = false; $('page-error').hidden = true;
   try {
-    if (state.me.role !== 'checkin' && !['checkin', 'settings', 'support'].includes(state.view)) await catalogs();
+    if (state.me.role !== 'checkin' && !['checkin', 'settings', 'support', 'broadcast'].includes(state.view)) await catalogs();
     switch (state.view) {
       case 'overview': await showOverview(); break;
       case 'events': showEvents(); break;
@@ -654,6 +763,10 @@ async function load() {
       case 'support': await showSupport(); break;
       case 'tickets': await showTickets(); break;
       case 'users': await showUsers(); break;
+      case 'broadcast': await Promise.all([showBroadcastHistory(), allAudienceEvents().then(events => {
+        state.audienceEvents = events;
+        renderBroadcastEvents();
+      })]); break;
       case 'admins': await showAdmins(); break;
       case 'settings': await showTelegramAbuseBlocks(); break;
     }
@@ -761,6 +874,8 @@ connectPicker('questions-date', 'questions-date-open', openJalaliCalendar);
 connectPicker('questions-time', 'questions-time-open', openTimePicker);
 connectPicker('registration-date', 'registration-date-open', openJalaliCalendar);
 connectPicker('registration-time', 'registration-time-open', openTimePicker);
+connectPicker('broadcast-date', 'broadcast-date-open', openJalaliCalendar);
+connectPicker('broadcast-time', 'broadcast-time-open', openTimePicker);
 $('registration-clear').addEventListener('click', () => fillDateTime('registration-date', 'registration-time'));
 $('time-confirm').addEventListener('click', chooseTime);
 $('time-cancel').addEventListener('click', () => $('time-dialog').close());
@@ -906,26 +1021,62 @@ $('print-tickets').addEventListener('click', (event) => { if (!$('tickets-event'
 $('checkin-form').addEventListener('submit', (event) => { event.preventDefault(); stopCamera(); action(event.submitter, checkin); });
 $('camera-start').addEventListener('click', () => action($('camera-start'), startCamera));
 $('camera-stop').addEventListener('click', stopCamera);
+$('broadcast-mode').addEventListener('change', () => { showBroadcastFields(); invalidateBroadcastPreview(); });
+$('broadcast-when').addEventListener('change', showBroadcastFields);
+$('broadcast-event-search').addEventListener('input', renderBroadcastEvents);
+$('broadcast-user-search').addEventListener('input', () => {
+  broadcast.userId = null;
+  $('broadcast-users').replaceChildren();
+  invalidateBroadcastPreview();
+});
+$('broadcast-user-search').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  action($('broadcast-find-user'), findBroadcastUser);
+});
+$('broadcast-find-user').addEventListener('click', () => action($('broadcast-find-user'), findBroadcastUser));
+$('broadcast-preview').addEventListener('click', () => action($('broadcast-preview'), previewBroadcast));
+$('broadcast-refresh').addEventListener('click', () => action($('broadcast-refresh'), showBroadcastHistory));
+$('broadcast-form').addEventListener('change', (event) => {
+  if (['broadcast-when', 'broadcast-date', 'broadcast-time'].includes(event.target.id)) event.currentTarget.elements.confirm.checked = false;
+});
+$('broadcast-form').elements.text.addEventListener('input', () => { $('broadcast-form').elements.confirm.checked = false; });
 $('broadcast-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
-  const data = new FormData(form);
-  const text = data.get('text');
-  const audience = data.get('audience_key');
-  action(event.submitter, async () => {
-    const body = { text: text.trim() };
-    if (audience !== 'all') body.audience_key = audience;
-    const result = await api('/api/broadcast', { method: 'POST', body });
-    const count = typeof result.queued === 'number' ? result.queued : result.count;
-    $('broadcast-result').textContent = count !== undefined
-      ? 'پیام برای ' + number(count) + ' دریافت‌کننده در صف قرار گرفت'
-      : 'درخواست ارسال ثبت شد. پیام‌ها به تدریج از صف ارسال می‌شوند.';
-    if (form.elements.namedItem('text').value === text && form.elements.namedItem('audience_key').value === audience) {
-      form.reset();
-    } else {
-      form.elements.namedItem('confirm').checked = false;
+  action($('broadcast-submit'), async () => {
+    const audience = broadcastAudience();
+    const text = form.elements.text.value.trim();
+    if (!text) throw new Error('متن پیام را وارد کنید');
+    if (!audience || broadcast.preview?.key !== JSON.stringify(audience)) throw new Error('ابتدا روی «بررسی گیرنده‌ها» بزنید');
+    let scheduled_at = null;
+    if ($('broadcast-when').value === 'later') {
+      const day = $('broadcast-date').value, time = $('broadcast-time').value;
+      if (!day || !time) throw new Error('تاریخ و ساعت ارسال را انتخاب کنید');
+      scheduled_at = Date.parse(jalaliTimeToIso(parseJalaliDate(day), time)) / 1000;
+    } else if (!broadcast.preview.count) {
+      throw new Error('برای ارسال فوری حداقل یک گیرنده لازم است');
     }
-    toast('پیام در صف ارسال قرار گرفت');
+    const body = { text, audience, scheduled_at };
+    const key = JSON.stringify(body);
+    if (broadcast.request?.key !== key) {
+      if (scheduled_at !== null && scheduled_at * 1000 <= Date.now()) throw new Error('زمان ارسال باید در آینده باشد');
+      broadcast.request = { key, id: crypto.randomUUID() };
+    }
+    form.inert = true;
+    try { await api('/api/broadcast', { method: 'POST', body: { ...body, request_id: broadcast.request.id } }); }
+    finally { form.inert = false; }
+    form.reset();
+    broadcast.request = null;
+    broadcast.userId = null;
+    broadcast.eventKeys.clear();
+    $('broadcast-users').replaceChildren();
+    invalidateBroadcastPreview();
+    renderBroadcastEvents();
+    showBroadcastFields();
+    $('broadcast-result').textContent = scheduled_at ? `ارسال برای ${date(scheduled_at)} ثبت شد` : 'پیام در صف ارسال قرار گرفت';
+    state.pages.broadcast = 0;
+    await showBroadcastHistory();
   });
 });
 $('admin-form').addEventListener('submit', (event) => { event.preventDefault(); const form = event.currentTarget; const data = new FormData(form); action(event.submitter, async () => { await api('/api/admins', { method: 'POST', body: { user_id: Number(data.get('user_id')), role: data.get('role') } }); form.reset(); await load(); toast('دسترسی ثبت شد'); }); });

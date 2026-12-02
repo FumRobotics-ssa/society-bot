@@ -708,6 +708,118 @@ test('interactive outbox sends registration replies ahead of waiting media and b
   assert.equal((await store.one("SELECT count(*) AS n FROM outbox WHERE status IN ('pending','processing')")).n, 2);
 });
 
+test('broadcasts deduplicate confirmed attendees across current and legacy events and support exclusions', async t => {
+  const { db, env, store, request } = fixture();
+  t.after(() => db.close());
+  const phone = '09123456789';
+  for (const id of [1, 2, 3, 4, 5]) await store.upsertUser({ id, phone });
+  await store.upsertUser({ id: 6 });
+  const first = await store.saveEvent({ name: 'جلسه اول', capacity: 10, max_per_user: 2 });
+  const second = await store.saveEvent({ name: 'جلسه دوم', capacity: 10, is_paid: true, price: 1000 });
+  await store.reserve(1, first.id, 2, 'first-1');
+  await store.reserve(2, first.id, 1, 'first-2');
+  await store.reserve(5, second.id, 1, 'unpaid-5');
+  db.exec(`INSERT INTO legacy_events(id,name) VALUES(1,'جلسه قدیمی');
+    INSERT INTO legacy_event_participants(legacy_event_id,user_id,ticket_count,source_status)
+    VALUES(1,1,1,'attended'),(1,3,1,'completed');`);
+
+  const auth = await cookie(db, 99);
+  const post = (path, body) => request('/api/broadcast' + path, { method: 'POST', headers: { Cookie: auth, Origin: env.PUBLIC_URL }, body: JSON.stringify(body) });
+  const eventKeys = [`current:${first.id}`, `current:${second.id}`, 'legacy:1', 'legacy:1'];
+  const include = { mode: 'events', event_keys: eventKeys };
+  const exclude = { mode: 'exclude', event_keys: eventKeys };
+  assert.equal((await (await post('/preview', { audience: include })).json()).count, 3);
+  assert.equal((await (await post('/preview', { audience: exclude })).json()).count, 2);
+  assert.equal((await post('/preview', { audience: { mode: 'events', event_keys: ['current:100'] } })).status, 409);
+
+  const inclusion = { request_id: crypto.randomUUID(), audience: include, text: 'inclusion' };
+  const exclusion = { request_id: crypto.randomUUID(), audience: exclude, text: 'exclusion' };
+  assert.equal((await post('', inclusion)).status, 202);
+  assert.equal((await post('', inclusion)).status, 202);
+  assert.equal((await post('', { ...inclusion, text: 'different' })).status, 409);
+  assert.equal((await post('', exclusion)).status, 202);
+  assert.equal((await store.one("SELECT COUNT(*) AS n FROM audit_log WHERE action='broadcast'")).n, 2);
+  const sent = { inclusion: [], exclusion: [] };
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const { text, chat_id } = JSON.parse(options.body);
+    sent[text].push(chat_id);
+    return Response.json({ ok: true });
+  });
+  await processOutbox(env, 10, 'bulk');
+  assert.deepEqual(sent.inclusion.sort(), [1, 2, 3]);
+  assert.deepEqual(sent.exclusion.sort(), [4, 5]);
+  db.exec('DELETE FROM outbox');
+  const history = await (await request('/api/broadcast', { headers: { Cookie: auth } })).json();
+  assert.equal(history.find(row => row.id === inclusion.request_id).sent, 3);
+  assert.equal(history.find(row => row.id === exclusion.request_id).sent, 2);
+  assert.ok(history.every(row => row.completed_at && row.pending === 0));
+});
+
+test('direct broadcasts require admin access, use registered users, respect schedule and allow cancellation', async t => {
+  const { db, env, store, request } = fixture();
+  t.after(() => db.close());
+  await store.upsertUser({ id: 1, full_name: 'مینا محمدی', username: 'mina', phone: '09123456789' });
+  await store.upsertUser({ id: 2, full_name: 'مینا جعفری' });
+  await store.setAdmin(7, 'checkin');
+  const auth = await cookie(db, 99);
+  const checkin = await cookie(db, 7);
+  const get = (path, Cookie = auth) => request('/api/broadcast' + path, { headers: { Cookie } });
+  const post = (path, body, Cookie = auth) => request('/api/broadcast' + path, { method: 'POST', headers: { Cookie, Origin: env.PUBLIC_URL }, body: JSON.stringify(body) });
+  assert.equal((await request('/api/broadcast')).status, 401);
+  assert.equal((await get('/users?search=1', checkin)).status, 403);
+  assert.equal((await post('/preview', { audience: { mode: 'all' } }, checkin)).status, 403);
+  assert.deepEqual(await (await get('/users?search=%40mina')).json(), [{ id: 1, username: 'mina', full_name: 'مینا محمدی' }]);
+  assert.deepEqual((await (await get('/users?search=1')).json()).map(row => row.id), [1]);
+  assert.equal((await post('/preview', { audience: { mode: 'user', user_id: 2 } })).status, 409);
+
+  const audience = { mode: 'user', user_id: 1 };
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  const send = { request_id: crypto.randomUUID(), scheduled_at: future, audience, text: 'direct' };
+  const cancel = { ...send, request_id: crypto.randomUUID(), text: 'cancel this' };
+  assert.equal((await post('', { ...send, scheduled_at: 20 })).status, 409);
+  assert.equal((await post('', send)).status, 202);
+  assert.equal((await post('', cancel)).status, 202);
+  assert.equal((await db.prepare(outboxMetricsQuery).first()).depth, 0);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  await processOutbox(env, 4, 'interactive');
+  assert.equal(fetch.mock.calls.length, 0);
+  const cancellation = '/' + cancel.request_id + '/cancel';
+  assert.equal((await post(cancellation, {}, checkin)).status, 403);
+  assert.equal((await post(cancellation, {})).status, 200);
+  assert.equal((await post(cancellation, {})).status, 200);
+  db.exec('UPDATE outbox SET available_at=unixepoch()');
+  assert.equal((await db.prepare(outboxMetricsQuery).first()).depth, 1);
+  await processOutbox(env, 4, 'interactive');
+  assert.deepEqual(fetch.mock.calls.map(call => JSON.parse(call.arguments[1].body)), [{ chat_id: 1, text: 'direct' }]);
+  const history = await (await get('')).json();
+  assert.equal(history.find(row => row.id === cancel.request_id).cancelled, 1);
+  const delivered = history.find(row => row.id === send.request_id);
+  assert.equal(delivered.scheduled_at, future);
+  assert.equal(delivered.sent, 1);
+});
+
+test('bulk campaign cancellation stops remaining pages and failures with uncertain delivery do not retry', async t => {
+  const { db, env, store } = fixture();
+  t.after(() => db.close());
+  for (let id = 1; id <= 24; id++) await store.upsertUser({ id, phone: '09123456789' });
+  const audience = await store.broadcastAudience({ mode: 'all' });
+  const id = crypto.randomUUID();
+  await store.createBroadcast(id, 'bulk', audience, null, 99);
+  await processOutbox(env, 1, 'bulk');
+  assert.equal((await store.one("SELECT COUNT(*) AS n FROM outbox WHERE campaign_id=? AND status='pending'", id)).n, 21);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('test timeout'); });
+  await processOutbox(env, 1, 'bulk');
+  await store.cancelBroadcast(id, 99);
+  db.exec('UPDATE outbox SET available_at=unixepoch()');
+  await processOutbox(env, 30, 'bulk');
+  assert.equal(fetch.mock.calls.length, 1);
+  const [history] = await store.listBroadcasts();
+  assert.equal(history.failed, 1);
+  assert.equal(history.cancelled, 19);
+  assert.equal(history.pending, 0);
+  assert.ok(history.completed_at);
+});
+
 test('Telegram 429 backs off durable outbox without dropping message', async () => {
   const { db, env, store } = fixture(); await store.enqueue('sendMessage', { chat_id: 1, text: 'hello' }, 'x');
   const original = globalThis.fetch; globalThis.fetch = async () => Response.json({ ok: false, error_code: 429, parameters: { retry_after: 60 } });
