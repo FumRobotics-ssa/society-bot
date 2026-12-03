@@ -1,79 +1,71 @@
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High Thin"), local("AbarHigh-Thin"), url("/fonts/abar-high/AbarHigh-Thin.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh Thin"), local("Lahzeh-Thin"), url("/fonts/lahzeh/Lahzeh-Thin.ttf") format("truetype");
   font-style: normal;
   font-weight: 100;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High ExtraLight"), local("AbarHigh-ExtraLight"), url("/fonts/abar-high/AbarHigh-ExtraLight.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh ExtraLight"), local("Lahzeh-ExtraLight"), url("/fonts/lahzeh/Lahzeh-ExtraLight.ttf") format("truetype");
   font-style: normal;
   font-weight: 200;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High Light"), local("AbarHigh-Light"), url("/fonts/abar-high/AbarHigh-Light.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh Light"), local("Lahzeh-Light"), url("/fonts/lahzeh/Lahzeh-Light.ttf") format("truetype");
   font-style: normal;
   font-weight: 300;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High Regular"), local("AbarHigh-Regular"), url("/fonts/abar-high/AbarHigh-Regular.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh"), url("/fonts/lahzeh/Lahzeh-Regular.ttf") format("truetype");
   font-style: normal;
   font-weight: 400;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High Medium"), local("AbarHigh-Medium"), url("/fonts/abar-high/AbarHigh-Medium.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh Medium"), local("Lahzeh-Medium"), url("/fonts/lahzeh/Lahzeh-Medium.ttf") format("truetype");
   font-style: normal;
   font-weight: 500;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High SemiBold"), local("AbarHigh-SemiBold"), url("/fonts/abar-high/AbarHigh-SemiBold.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh SemiBold"), local("Lahzeh-SemiBold"), url("/fonts/lahzeh/Lahzeh-SemiBold.ttf") format("truetype");
   font-style: normal;
-  font-weight: 600;
+  font-weight: 650;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High Bold"), local("AbarHigh-Bold"), url("/fonts/abar-high/AbarHigh-Bold.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh Bold"), local("Lahzeh-Bold"), url("/fonts/lahzeh/Lahzeh-Bold.ttf") format("truetype");
   font-style: normal;
-  font-weight: 700;
+  font-weight: 750;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High ExtraBold"), local("AbarHigh-ExtraBold"), url("/fonts/abar-high/AbarHigh-ExtraBold.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh ExtraBold"), local("Lahzeh-ExtraBold"), url("/fonts/lahzeh/Lahzeh-ExtraBold.ttf") format("truetype");
   font-style: normal;
-  font-weight: 800;
+  font-weight: 850;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Abar High";
-  src: local("Abar High Black"), local("AbarHigh-Black"), url("/fonts/abar-high/AbarHigh-Black.ttf") format("truetype");
+  font-family: "Lahzeh";
+  src: local("Lahzeh Black"), local("Lahzeh-Black"), url("/fonts/lahzeh/Lahzeh-Black.ttf") format("truetype");
   font-style: normal;
   font-weight: 900;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Abar High";
-  src: local("Abar High ExtraBlack"), local("AbarHigh-ExtraBlack"), url("/fonts/abar-high/AbarHigh-ExtraBlack.ttf") format("truetype");
-  font-style: normal;
-  font-weight: 950;
   font-display: swap;
 }
