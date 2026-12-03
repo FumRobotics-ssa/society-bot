@@ -20,13 +20,13 @@ function fixture() {
   return { db, env, store, request };
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
-test('Kahroba routes serve only the configured font weights and preserve local assets', async t => {
+test('Abar High routes serve only the configured font weights and preserve local assets', async t => {
   const { db, env, request } = fixture();
   t.after(() => db.close());
   const bytes = Uint8Array.of(0, 1, 0, 0);
-  const get = t.mock.fn(async key => key === 'Kahroba-M-SC.ttf' ? bytes.buffer : null);
-  env.KAHROBA_FONTS = { get };
-  const path = '/fonts/kahroba/Kahroba-M-SC.ttf';
+  const get = t.mock.fn(async key => key === 'AbarHigh-Regular.ttf' ? bytes.buffer : null);
+  env.WEB_FONTS = { get };
+  const path = '/fonts/abar-high/AbarHigh-Regular.ttf';
   const font = await request(path);
   assert.equal(font.headers.get('Content-Type'), 'font/ttf');
   assert.equal(font.headers.get('Cache-Control'), 'public, max-age=86400');
@@ -34,9 +34,10 @@ test('Kahroba routes serve only the configured font weights and preserve local a
   const head = await request(path, { method: 'HEAD' });
   assert.equal(head.headers.get('Content-Length'), '4');
   assert.equal((await head.arrayBuffer()).byteLength, 0);
-  assert.equal((await request('/fonts/kahroba/Kahroba-RG-SC.ttf')).status, 404);
+  assert.equal((await request('/fonts/abar-high/AbarHigh-Unknown.ttf')).status, 404);
+  assert.equal((await request('/fonts/kahroba/Kahroba-M-SC.ttf')).status, 404);
   assert.equal(get.mock.calls.length, 2);
-  assert.equal(await (await request('/fonts/kahroba/Kahroba-B-SC.ttf')).text(), 'asset');
+  assert.equal(await (await request('/fonts/abar-high/AbarHigh-Bold.ttf')).text(), 'asset');
 });
 
 test('one time login consumed once and secret only stored hashed', async () => {
