@@ -1,0 +1,39 @@
+@font-face {
+  font-family: "Kahroba";
+  src: local("Kahroba L-SC"), local("Kahroba-LSC"), url("/fonts/kahroba/Kahroba-L-SC.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kahroba";
+  src: local("Kahroba M-SC"), local("Kahroba-MSC"), url("/fonts/kahroba/Kahroba-M-SC.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kahroba";
+  src: local("Kahroba SB-SC"), local("Kahroba-SBSC"), url("/fonts/kahroba/Kahroba-SB-SC.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kahroba";
+  src: local("Kahroba B-SC"), local("Kahroba-BSC"), url("/fonts/kahroba/Kahroba-B-SC.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kahroba";
+  src: local("Kahroba EB-SC"), local("Kahroba-EBSC"), url("/fonts/kahroba/Kahroba-EB-SC.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+}

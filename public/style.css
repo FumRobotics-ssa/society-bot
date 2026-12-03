@@ -6,7 +6,7 @@
 @font-face{font-family:"Meem";src:url("/fonts/Meem-Bold.ttf") format("truetype");font-style:normal;font-weight:700;font-display:swap}
 @font-face{font-family:"Meem";src:url("/fonts/Meem-ExtraBold.ttf") format("truetype");font-style:normal;font-weight:800;font-display:swap}
 @font-face{font-family:"Meem";src:url("/fonts/Meem-Black.ttf") format("truetype");font-style:normal;font-weight:900;font-display:swap}
-:root{font-family:"Meem",Tahoma,"Segoe UI",sans-serif}
+:root{font-family:"Kahroba","Meem",Tahoma,"Segoe UI",sans-serif}
 
 
 /* Association theme: source palette */

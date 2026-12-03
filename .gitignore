@@ -11,3 +11,4 @@ backup*.json
 legacy-import.sql
 __pycache__/
 *.py[cod]
+public/fonts/kahroba/
