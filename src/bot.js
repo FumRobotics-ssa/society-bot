@@ -1,9 +1,10 @@
 import { createLoginCode } from './auth.js';
-import { displayName, neshanUrl, SUPPORT_CONTACT, SUPPORT_STATUSES } from './store.js';
+import { displayName, neshanUrl, orderAmount, SUPPORT_CONTACT, SUPPORT_STATUSES } from './store.js';
 import { configuredStudentNumberLength, isFumStudent, isValidStudentNumber, normalizeStudentNumber, pricingGroupLabel } from './pricing.js';
 import { formatEventSchedule } from '../public/jalali.js';
 import { telegramFetch } from './telegram-api.js';
 import { telegramReceipt } from './telegram-ingress.js';
+import { teamBot } from './team-bot.js';
 
 const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
 const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
@@ -108,7 +109,7 @@ function eventTime(value) {
 function eventText(event, { forAdmin = false, includeDescription = true } = {}) {
   const prices = event.pricing_mode === 'differentiated'
     ? `🎫 قیمت هر بلیت\nعموم: ${money(event.price)} تومان\nدانشجوی فردوسی: ${money(event.fum_student_price)} تومان`
-    : event.is_paid && Number(event.price) > 0 ? `🎫 قیمت هر بلیت: ${money(event.price)} تومان` : '🎫 ثبت‌نام رایگان است.';
+    : event.is_paid && Number(event.price) > 0 ? `🎫 ${event.team_registration ? 'هزینهٔ کل تیم' : 'قیمت هر بلیت'}: ${money(event.price)} تومان` : '🎫 ثبت‌نام رایگان است.';
   const address = event.address || event.place_address;
   const mapUrl = neshanUrl(event.place_map_url);
   const schedule = [
@@ -121,24 +122,25 @@ function eventText(event, { forAdmin = false, includeDescription = true } = {}) 
     forAdmin ? `شناسه: ${event.id}` : '',
     forAdmin ? `ظرفیت: ${event.capacity}` : '',
     forAdmin && event.remaining != null ? `ظرفیت باقی‌مانده: ${event.remaining}` : '',
-    `سقف بلیت برای هر نفر: ${event.max_per_user}`,
+    event.team_registration ? `تعداد اعضای هر تیم با سرپرست: ${event.team_min_members} تا ۳ نفر` : `سقف بلیت برای هر نفر: ${event.max_per_user}`,
     `وضعیت ثبت‌نام: ${event.registration_open ? 'فعال' : 'غیرفعال'}`,
     event.registration_closes_at ? `مهلت ثبت‌نام: ${eventTime(event.registration_closes_at * 1000)}` : '',
   ].filter(Boolean).join('\n');
   return paragraphs(`📅 ${event.name}`, includeDescription && event.description, schedule, registration, prices);
 }
 function orderText(order, prefixName = true) {
-  const amount = Number(order.unit_price) * Number(order.quantity);
+  const amount = orderAmount(order);
   return paragraphs(
     prefixName && `🎫 نام رویداد: ${order.event_name || 'رویداد'}`,
     `وضعیت: ${STATUS[order.status] || order.status}\nشناسه سفارش: ${order.id}`,
-    `گروه تعرفه: ${pricingGroupLabel(order.pricing_group)}\nقیمت هر بلیت: ${money(order.unit_price)} تومان\nتعداد بلیت: ${order.quantity}\nمبلغ کل: ${money(amount)} تومان`,
+    order.team_registration ? `تیم: ${order.team_name}\nتعداد اعضا: ${money(order.quantity)}\nمبلغ کل تیم: ${money(amount)} تومان`
+      : `گروه تعرفه: ${pricingGroupLabel(order.pricing_group)}\nقیمت هر بلیت: ${money(order.unit_price)} تومان\nتعداد بلیت: ${order.quantity}\nمبلغ کل: ${money(amount)} تومان`,
   );
 }
-const paymentGuide = (event, order) => paragraphs(
+const paymentGuide = (event, order, reply = false) => paragraphs(
   `💳 راهنمای واریز\n${event.payment_instructions || PAYMENT_INSTRUCTIONS}`,
   order.expires_at && `⏳ مهلت ارسال رسید: ${eventTime(order.expires_at * 1000)}`,
-  'رسید واریز را به‌صورت عکس یا فایل PDF همین‌جا بفرستید.',
+  reply ? 'در پاسخ به همین پیام، عکس یا فایل PDF رسید را بفرستید.' : 'رسید واریز را به‌صورت عکس یا فایل PDF همین‌جا بفرستید.',
 );
 function csv(rows, columns) {
   const cell = v => {
@@ -163,6 +165,7 @@ export async function notifyOrder(order, env, store, key = `order:${order.id}`, 
       { text: tickets.length === 1 ? 'بلیت' : `بلیت ${start + i + 1}`, url: link(env, `/ticket/${ticket.token}`) }
     ]);
     if (mapUrl) ticketButtons.push([{ text: 'موقعیت مکان در نشان', url: mapUrl }]);
+    if (start === 0 && order.team_registration) ticketButtons.push([{ text: 'مدیریت اعضای تیم', callback_data: `tm:manage:${order.id}` }]);
     if (start === 0 && order.questions_open) ticketButtons.push([eventQuestionButton(order.event_id)]);
     await store.enqueue('sendMessage', {
       chat_id: order.user_id,
@@ -291,6 +294,11 @@ export async function handleUpdate(update, env, store) {
       }
       return startSignup(id);
     }
+    if (event.team_registration) {
+      if (!begin && !afterSignup) return sendEventDetails(event, 'ثبت‌نام و پرداخت را سرپرست تیم انجام می‌دهد.',
+        { inline_keyboard: [[{ text: 'ثبت‌نام یا ادامهٔ ثبت‌نام تیم', callback_data: `register:${id}` }]] });
+      return team.begin(id);
+    }
     if (pricing.requires_tariff_choice) {
       return transition('choose_event_tariff', { event_id: id }, paragraphs(
         `🎫 تعرفهٔ ثبت‌نام «${event.name}»`,
@@ -330,13 +338,13 @@ export async function handleUpdate(update, env, store) {
     await store.setState(from.id, step, { ...data, last_update_id: update.update_id });
   };
   const finishQuestion = (data, text) => transition(data.resume?.step || 'idle', data.resume?.data || {}, text, MENU);
-  const beginSupport = async (orderId, title) => {
+  const beginSupport = async (orderId, title, isTeam = false) => {
     const state = await store.getState(from.id);
     const data = stateData(state);
     const samePayment = state?.step === 'payment_receipt' && data.order_id === orderId;
     const resume = state?.step === 'support_message' ? data.resume : state && !samePayment ? { step: state.step, data } : null;
     return transition('support_message', { order_id: orderId, resume }, paragraphs(
-      `💬 پیگیری پرداخت «${title}»`,
+      isTeam ? `💬 پشتیبانی ثبت‌نام تیمی «${title}»` : `💬 پیگیری پرداخت «${title}»`,
       'توضیح را در یک پیام بفرستید. می‌توانید عکس یا PDF رسید را هم بفرستید و توضیح را در کپشن آن بنویسید.',
       'برای پیوست جداگانه، بعد از ثبت روی «مشاهده تیکت» و «ارسال پیام» بزنید.',
       'حداکثر ۱۰۰۰ نویسه و ۱۰ مگابایت. برای انصراف، /cancel را بفرستید.',
@@ -401,9 +409,41 @@ export async function handleUpdate(update, env, store) {
       return;
     }
     const event = await store.getEvent(eventId);
+    if (result.order.team_registration) return requestPaymentReceipt(result.order, event);
+    if (await team.teams.needsReceiptPrompt(from.id)) {
+      await store.setState(from.id, 'payment_receipt', { order_id: result.order.id, last_update_id: update.update_id });
+      return requestPaymentReceipt(result.order, event, true);
+    }
     await send(paragraphs('بلیت‌ها موقتاً برای شما رزرو شدند.', orderText(result.order), paymentGuide(event, result.order)),
       { inline_keyboard: [[{ text: 'لغو سفارش', callback_data: `c:${result.order.id}` }]] });
     await store.setState(from.id, 'payment_receipt', { order_id: result.order.id, last_update_id: update.update_id });
+  };
+  const team = teamBot({ store, userId: from.id, updateKey, send, transition, needAccount, completeReservation, canTakePayment: Boolean(env.VERIFICATION_CHAT) });
+  const requestPaymentReceipt = (order, event, force = false) => order.team_registration || force
+    ? team.prompt('receipt', order.id, paragraphs(orderText(order), paymentGuide(event, order, true)))
+    : transition('payment_receipt', { order_id: order.id }, paragraphs(
+      `مبلغ قابل پرداخت: ${money(orderAmount(order))} تومان`, paymentGuide(event, order)));
+  const receivePayment = async (orderId, state) => {
+    const receipt = telegramReceipt(message);
+    if (!receipt) return send('📎 رسید را به‌صورت عکس یا فایل PDF بفرستید.');
+    if ((receipt.file.file_size || 0) > 10 * 1024 * 1024) return send('حجم فایل بیشتر از ۱۰ مگابایت است. نسخهٔ کم‌حجم‌تری از رسید بفرستید.');
+    if (!env.VERIFICATION_CHAT) return send(`ℹ️ بررسی پرداخت فعلاً در دسترس نیست.\n\n${SUPPORT_CONTACT}`);
+    const { file, type } = receipt;
+    const order = await store.submitReceipt(orderId, from.id, file.file_id, type, `${updateKey}:receipt`);
+    const price = order.team_registration ? `تیم: ${order.team_name}\nتعداد اعضا: ${money(order.quantity)}`
+      : `گروه تعرفه هنگام سفارش: ${pricingGroupLabel(order.pricing_group)}\nتعداد بلیت درخواستی: ${order.quantity}\nتعداد بلیت‌های قبلاً خریداری‌شده: ${await store.countApprovedTickets(from.id, order.event_id)}\nمبلغ هر بلیت مورد انتظار: ${money(order.unit_price)} تومان`;
+    const receiptCaption = paragraphs('🧾 رسید در انتظار بررسی', [
+      `کد سفارش: ${order.id}`, `شناسه کاربر: ${order.user_id}`, `نام و نام خانوادگی: ${displayName(order) || 'ثبت نشده'}`,
+    ].join('\n'), [
+      `نام رویداد: ${order.event_name || 'نامشخص'}`,
+      order.place_name ? `مکان: ${String(order.place_name).slice(0, 120)}` : '',
+      order.place_address ? `نشانی: ${String(order.place_address).slice(0, 160)}` : '',
+    ].filter(Boolean).join('\n'), `${price}\nمبلغ کل مورد انتظار: ${money(orderAmount(order))} تومان`);
+    await store.enqueue(type === 'photo' ? 'sendPhoto' : 'sendDocument', { chat_id: env.VERIFICATION_CHAT, [type]: order.receipt_file_id, caption: receiptCaption.slice(0, 1000), reply_markup: { inline_keyboard: [[{ text: 'تأیید پرداخت', callback_data: `r:${order.id}:y` }, { text: 'رد درخواست', callback_data: `r:${order.id}:n` }]] } }, `receipt:${order.id}:${order.receipt_file_id}`);
+    await send('📨 رسید شما برای بررسی فرستاده شد.\n\nنتیجه را همین‌جا به شما اطلاع می‌دهیم.', MENU);
+    if (state?.step === 'payment_receipt' && state.data.order_id === orderId) {
+      await store.setState(from.id, 'idle', { last_update_id: update.update_id });
+    }
   };
   try {
     if (callback) {
@@ -418,6 +458,7 @@ export async function handleUpdate(update, env, store) {
         return answer(parts[2] === 'y' ? '✅ پرداخت تأیید شد' : 'درخواست رد شد');
       }
       if (chat.type !== 'private') return answer('این گزینه از گفت‌وگوی خصوصی ربات در دسترس است');
+      if (data.startsWith('tm:')) { await team.callback(data); return answer(); }
       const register = /^register:(\d{1,15})$/.exec(data);
       if (register) { await selectEvent(register[1], { begin: true }); return answer(); }
       const notFum = /^fum:no:(\d{1,15})$/.exec(data);
@@ -461,7 +502,7 @@ export async function handleUpdate(update, env, store) {
           const ticket = await store.getSupportTicket(order.ticket_id, from.id);
           if (!ticket) return answer('تیکت در دسترس نیست');
           await showSupportTicket(ticket, 0);
-        } else await beginSupport(order.id, order.event_name);
+        } else await beginSupport(order.id, order.event_name, Boolean(order.team_registration));
         return answer();
       }
       const supportPage = /^sp:p:(\d{1,6})$/.exec(data);
@@ -470,7 +511,7 @@ export async function handleUpdate(update, env, store) {
       if (supportView) {
         const ticket = await store.getSupportTicket(supportView[2], from.id);
         if (!ticket) return answer('تیکت در دسترس نیست');
-        if (supportView[1] === 'r') await beginSupport(ticket.order_id, ticket.event_name);
+        if (supportView[1] === 'r') await beginSupport(ticket.order_id, ticket.event_name, Boolean(ticket.team_registration));
         else await showSupportTicket(ticket, Number(supportView[3] || 0));
         return answer();
       }
@@ -514,6 +555,7 @@ export async function handleUpdate(update, env, store) {
         if (order.status === 'approved') await notifyOrder(order, env, store, `${updateKey}:view`);
         else {
           const buttons = [];
+          if (order.team_registration) buttons.push([{ text: 'مدیریت اعضای تیم', callback_data: `tm:manage:${order.id}` }]);
           if (order.status === 'reserved') buttons.push([{ text: 'ارسال رسید', callback_data: `p:${order.id}` }]);
           if (['reserved', 'pending'].includes(order.status)) buttons.push([{ text: 'لغو سفارش', callback_data: `c:${order.id}` }]);
           if (order.status === 'expired' && order.unit_price > 0) buttons.push([{ text: 'پیگیری پرداخت', callback_data: `sp:o:${order.id}` }]);
@@ -524,7 +566,8 @@ export async function handleUpdate(update, env, store) {
       if (data.startsWith('c:')) {
         const order = await store.cancelOrder(data.slice(2), from.id);
         await send(paragraphs('سفارش لغو شد.', orderText(order)), MENU);
-        await store.clearState(from.id);
+        const state = await store.getState(from.id);
+        if (state?.data.order_id === order.id) await store.clearState(from.id);
         return answer();
       }
       if (data.startsWith('rq:')) {
@@ -567,10 +610,7 @@ export async function handleUpdate(update, env, store) {
         const order = await store.getOrder(data.slice(2));
         if (!order || String(order.user_id) !== String(from.id) || order.status !== 'reserved' || order.expires_at <= Math.floor(Date.now() / 1000)) return answer('این سفارش قابل پرداخت نیست');
         const event = await store.getEvent(order.event_id);
-        await transition('payment_receipt', { order_id: order.id }, paragraphs(
-          `مبلغ قابل پرداخت: ${money(Number(order.unit_price) * order.quantity)} تومان`,
-          paymentGuide(event, order),
-        ));
+        await requestPaymentReceipt(order, event, !order.team_registration && await team.teams.needsReceiptPrompt(from.id));
         return answer();
       }
       if (data.startsWith('s:')) {
@@ -592,6 +632,15 @@ export async function handleUpdate(update, env, store) {
     const match = /^\/([a-z_]+)(?:@[a-z\d_]+)?(?:\s+([\s\S]*))?$/i.exec(text);
     if (!match) {
       const state = await store.getState(from.id);
+      const attachment = message.document || message.photo?.length;
+      const reply = message.reply_to_message;
+      if (attachment && Number.isSafeInteger(reply?.message_id)) {
+        const target = await team.teams.promptTarget(from.id, reply.message_id);
+        if (target?.kind === 'team') return await team.document(target, reply.message_id, message.document);
+        if (target?.kind === 'receipt') return await receivePayment(target.id, state);
+        if (reply.from?.is_bot && (reply.text?.startsWith('📎 مستندات تیم') || reply.text?.includes('در پاسخ به همین پیام، عکس یا فایل PDF رسید را بفرستید.')))
+          return send('این درخواست فایل دیگر فعال نیست. از کارت رویداد یا سفارش خود ادامه دهید.');
+      }
       if (state) {
         const data = stateData(state);
         if (data.last_update_id === update.update_id) return;
@@ -623,6 +672,10 @@ export async function handleUpdate(update, env, store) {
         if (String(state.step).startsWith('signup:')) return await signupStep(state.step.slice(7), text, data, false);
         if (state.step === 'fum_student_number') return await saveFumStudentNumber(text, data);
         if (state.step === 'choose_event_tariff') return send('تعرفه را از دکمه‌های زیر پیام انتخاب کنید.');
+        if (['team_name', 'team_members', 'team_add'].includes(state.step)) {
+          if (!rawText) return send('نام را به‌صورت پیام متنی بفرستید.');
+          return await team.text(state.step, data, rawText);
+        }
         if (state.step === 'reserve_quantity') {
           const quote = await store.quoteOrder(from.id, data.event_id, positive(text), configuredStudentNumberLength(env.FUM_STUDENT_NUMBER_LENGTH));
           const quoteNonce = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
@@ -639,32 +692,14 @@ export async function handleUpdate(update, env, store) {
           return send('برای ادامه، در پیام خلاصهٔ سفارش «تأیید و رزرو» یا «انصراف» را بزنید.');
         }
         if (state.step === 'payment_receipt') {
-          const receipt = telegramReceipt(message);
-          if (!receipt) return send('📎 رسید را به‌صورت عکس یا فایل PDF بفرستید.');
-          if ((receipt.file.file_size || 0) > 10 * 1024 * 1024) return send('حجم فایل بیشتر از ۱۰ مگابایت است. نسخهٔ کم‌حجم‌تری از رسید بفرستید.');
-          if (!env.VERIFICATION_CHAT) return send(`ℹ️ بررسی پرداخت فعلاً در دسترس نیست.\n\n${SUPPORT_CONTACT}`);
-          const { file, type } = receipt;
-          const order = await store.submitReceipt(data.order_id, from.id, file.file_id, type, `${updateKey}:receipt`);
-          const previousTickets = await store.countApprovedTickets(from.id, order.event_id);
-          const receiptCaption = paragraphs('🧾 رسید در انتظار بررسی', [
-            `کد سفارش: ${order.id}`,
-            `شناسه کاربر: ${order.user_id}`,
-            `نام و نام خانوادگی: ${displayName(order) || 'ثبت نشده'}`,
-          ].join('\n'), [
-            `نام رویداد: ${order.event_name || 'نامشخص'}`,
-            order.place_name ? `مکان: ${String(order.place_name).slice(0, 120)}` : '',
-            order.place_address ? `نشانی: ${String(order.place_address).slice(0, 160)}` : '',
-          ].filter(Boolean).join('\n'), [
-            `گروه تعرفه هنگام سفارش: ${pricingGroupLabel(order.pricing_group)}`,
-            `تعداد بلیت درخواستی: ${order.quantity}`,
-            `تعداد بلیت‌های قبلاً خریداری‌شده: ${previousTickets}`,
-            `مبلغ هر بلیت مورد انتظار: ${money(order.unit_price)} تومان`,
-            `مبلغ کل مورد انتظار: ${money(Number(order.unit_price) * Number(order.quantity))} تومان`,
-          ].join('\n'));
-          await store.enqueue(type === 'photo' ? 'sendPhoto' : 'sendDocument', { chat_id: env.VERIFICATION_CHAT, [type]: order.receipt_file_id, caption: receiptCaption.slice(0, 1000), reply_markup: { inline_keyboard: [[{ text: 'تأیید پرداخت', callback_data: `r:${order.id}:y` }, { text: 'رد درخواست', callback_data: `r:${order.id}:n` }]] } }, `receipt:${order.id}:${order.receipt_file_id}`);
-          await send('📨 رسید شما برای بررسی فرستاده شد.\n\nنتیجه را همین‌جا به شما اطلاع می‌دهیم.', MENU);
-          await store.setState(from.id, 'idle', { last_update_id: update.update_id });
-          return;
+          if (attachment && await team.teams.needsReceiptPrompt(from.id)) {
+            const order = await store.getOrder(data.order_id);
+            if (!order || order.user_id !== from.id || order.status !== 'reserved' || order.expires_at * 1000 <= Date.now()) {
+              return send('برای ارسال رسید، سفارش معتبر را از «بلیت‌های من» باز کنید.');
+            }
+            return await requestPaymentReceipt(order, await store.getEvent(order.event_id), true);
+          }
+          return await receivePayment(data.order_id, state);
         }
       }
       return send('برای ادامه، یکی از دکمه‌های منو را بزنید.\nاگر راهنما لازم دارید، /help را بفرستید.', MENU);

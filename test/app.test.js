@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createDatabase } from '../src/sqlite.js';
-import { Store } from '../src/store.js';
+import { orderAmount, Store } from '../src/store.js';
+import { TeamRegistrations } from '../src/team-registration.js';
 import { handleRequest } from '../src/app.js';
 import { handleUpdate } from '../src/bot.js';
 import { createLoginCode, exchangeLogin, digest, SESSION_COOKIE } from '../src/auth.js';
@@ -20,6 +21,138 @@ function fixture() {
   return { db, env, store, request };
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
+test('team registration keeps another event receipt segregated and issues one ticket for one team fee', async t => {
+  const { db, env, store, request } = fixture();
+  t.after(() => db.close());
+  env.VERIFICATION_CHAT = '-10099';
+  await store.upsertUser({ id: 1, phone: '09123456789', full_name: 'سرپرست تیم' });
+  const event = await store.saveEvent({ name: 'مسابقه تیمی', capacity: 3, is_paid: true, price: 14000, team_registration: true,
+    registration_closes_at: Math.floor(Date.now() / 1000) + 3600 });
+  const regular = await store.saveEvent({ name: 'کارگاه عادی', capacity: 3, is_paid: true, price: 9000 });
+  const { order: normal } = await store.reserve(1, regular.id, 1, 'regular-reservation');
+  await assert.rejects(() => store.reserve(1, event.id, 1, 'ordinary-bypass'), { code: 'INVALID_INPUT' });
+  const from = { id: 1 }, chat = { id: 1, type: 'private' };
+  let updateId = 0, messageId = 200;
+  const say = fields => handleUpdate({ update_id: ++updateId, message: { from, chat, ...fields } }, env, store);
+  const click = data => handleUpdate({ update_id: ++updateId, callback_query: {
+    id: 'callback-' + updateId, data, from, message: { chat, message_id: 50 },
+  } }, env, store);
+  const outbound = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url).endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: 'documents/team.pdf', file_size: 12 } });
+    if (String(url).endsWith('/documents/team.pdf')) return new Response('%PDF-1.6\nfile');
+    const sent = JSON.parse(options.body);
+    assert.equal('_filePrompt' in sent, false);
+    const result = { message_id: ++messageId };
+    outbound.push({ ...sent, message_id: result.message_id });
+    return Response.json({ ok: true, result });
+  });
+  const pdf = (fileId, fileName) => ({ file_id: fileId, file_name: fileName, file_size: 12, mime_type: 'application/pdf' });
+  await click(`register:${event.id}`);
+  await say({ text: 'تیم مدار' });
+  await say({ text: 'عضو اول' });
+  await processOutbox(env, 20);
+  const docPrompt = outbound.find(item => item.reply_markup?.force_reply && item.text.startsWith('📎'));
+  assert.ok(docPrompt?.message_id);
+  await click(`p:${normal.id}`);
+  await processOutbox(env, 20);
+  await store.setState(1, 'payment_receipt', { order_id: normal.id });
+  await say({ document: pdf('unbound-file', 'design.pdf') });
+  assert.equal((await store.getOrder(normal.id)).status, 'reserved');
+  await processOutbox(env, 20);
+  const normalPrompt = outbound.findLast(item => item.reply_markup?.force_reply && item.text.includes(regular.name));
+  assert.ok(normalPrompt?.message_id);
+  await say({ document: pdf('technical-file', 'design.pdf'), reply_to_message: { message_id: docPrompt.message_id } });
+  assert.equal((await store.getOrder(normal.id)).status, 'reserved');
+  const draft = await store.one('SELECT * FROM team_registrations WHERE event_id=?', event.id);
+  assert.equal(draft.document_file_id, 'technical-file');
+  await processOutbox(env, 20);
+  const summary = outbound.findLast(item => item.text?.includes('خلاصهٔ ثبت‌نام تیمی'));
+  const confirm = summary.reply_markup.inline_keyboard[0][0].callback_data;
+  await click(confirm);
+  await click(confirm);
+  await processOutbox(env, 25);
+  const [booked] = await store.listOrders({ eventId: event.id });
+  assert.equal(booked.quantity, 2);
+  assert.equal(orderAmount(booked), 14000);
+  assert.equal((await store.getOrder(booked.id)).tickets.length, 1);
+  const teamPrompt = outbound.findLast(item => item.reply_markup?.force_reply && item.text.includes(event.name) && item.text.includes('راهنمای واریز'));
+  assert.ok(teamPrompt?.message_id);
+  await say({ document: pdf('team-receipt', 'payment.pdf'), reply_to_message: { message_id: teamPrompt.message_id } });
+  assert.equal((await store.getOrder(normal.id)).status, 'reserved');
+  assert.equal((await store.getOrder(booked.id)).receipt_file_id, 'team-receipt');
+  await say({ document: pdf('normal-receipt', 'receipt.pdf'), reply_to_message: { message_id: normalPrompt.message_id } });
+  assert.equal((await store.getOrder(normal.id)).receipt_file_id, 'normal-receipt');
+  assert.equal((await store.one('SELECT document_file_id FROM team_registrations WHERE id=?', draft.id)).document_file_id, 'technical-file');
+
+  await store.setAdmin(7, 'checkin');
+  const teamPath = '/api/orders/' + booked.id + '/team';
+  assert.equal((await request(teamPath + '/document')).status, 401);
+  const checkin = await cookie(db, 7);
+  assert.equal((await request(teamPath + '/document', { headers: { Cookie: checkin } })).status, 403);
+  const auth = await cookie(db, 99);
+  const file = await request(teamPath + '/document', { headers: { Cookie: auth } });
+  assert.equal(file.headers.get('Content-Type'), 'application/pdf');
+  assert.match(file.headers.get('Content-Disposition'), /^attachment/);
+  assert.equal(await file.text(), '%PDF-1.6\nfile');
+  const approved = await store.reviewOrder(booked.id, true, 99);
+  assert.equal(orderAmount(approved), 14000);
+  assert.equal(approved.tickets.length, 1);
+  assert.match(await (await request('/ticket/' + approved.tickets[0].token)).text(), /بلیت تیمی · 2 نفر/);
+
+  const teams = new TeamRegistrations(store);
+  await assert.rejects(() => teams.getOrderTeam(booked.id, 2), { code: 'NOT_FOUND' });
+  await click(`tm:add:${booked.id}`);
+  await say({ text: 'عضو دوم' });
+  assert.equal((await store.getEvent(event.id)).remaining, 0);
+  await processOutbox(env, 20);
+  const roster = outbound.findLast(item => item.reply_markup?.inline_keyboard?.flat().some(item => item.callback_data?.startsWith('tm:remove:')));
+  const remove = roster.reply_markup.inline_keyboard.flat().find(item => item.text.includes('عضو دوم')).callback_data;
+  await click(remove);
+  await processOutbox(env, 20);
+  const deleteMember = outbound.findLast(item => item.reply_markup?.inline_keyboard?.[0][0]?.callback_data?.startsWith('tm:delete:'));
+  await click(deleteMember.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal((await store.getEvent(event.id)).remaining, 1);
+  const before = await teams.getOrderTeam(booked.id, 1);
+  await store.saveEvent({ registration_closes_at: Math.floor(Date.now() / 1000) - 30 }, event.id);
+  await assert.rejects(() => teams.changeMembers(before, [], 1), { code: 'TEAM_EDIT_UNAVAILABLE' });
+  const response = await request(teamPath, { method: 'PATCH', headers: { Origin: env.PUBLIC_URL, Cookie: auth },
+    body: JSON.stringify({ expected: before.members_json, teammates: [] }) });
+  assert.equal(response.status, 200);
+  assert.equal((await store.getEvent(event.id)).remaining, 2);
+  const after = await store.getOrder(booked.id);
+  assert.equal(after.status, 'approved');
+  assert.equal(after.tickets[0].id, approved.tickets[0].id);
+  assert.equal(orderAmount(after), 14000);
+  const support = await store.submitSupportMessage(booked.id, 1, { text: 'درخواست اصلاح اعضا', requestKey: 'team-support' });
+  assert.equal((await store.getSupportTicket(support, 1)).order_id, booked.id);
+});
+
+test('team roster and seat accounting roll back together when capacity is full', async t => {
+  const { db, store } = fixture();
+  t.after(() => db.close());
+  const event = await store.saveEvent({ name: 'مسابقه', capacity: 2, is_paid: true, price: 9000, team_registration: true,
+    registration_closes_at: Math.floor(Date.now() / 1000) + 3600 });
+  const teams = new TeamRegistrations(store);
+  const ids = [];
+  for (const id of [1, 2]) {
+    await store.upsertUser({ id, phone: '09123456789', full_name: 'سرپرست ' + id });
+    let draft = await teams.openDraft(event.id, await store.getUser(id));
+    draft = await teams.saveDraft(draft, { name: 'تیم ' + id, teammates: [] });
+    await db.prepare('UPDATE team_registrations SET document_prompt_id=? WHERE id=?').bind(100 + id, draft.id).run();
+    draft = await teams.receiveDocument(draft.id, id, 100 + id, { file_id: 'doc-' + id, file_name: 'design.pdf', file_size: 10, mime_type: 'application/pdf' });
+    const { order } = await store.reserve(id, event.id, 1, 'new-team-' + id, null, null, draft);
+    await store.submitReceipt(order.id, id, 'receipt-' + id);
+    await store.reviewOrder(order.id, true, 99);
+    ids.push(order.id);
+  }
+  const first = await teams.getOrderTeam(ids[0], 1);
+  await assert.rejects(() => teams.changeMembers(first, ['عضو تازه'], 1), { code: 'EVENT_FULL' });
+  assert.equal((await teams.getOrderTeam(ids[0], 1)).members_json, first.members_json);
+  assert.equal((await store.getOrder(ids[0])).quantity, 1);
+  assert.equal((await store.getEvent(event.id)).remaining, 0);
+});
+
 test('Lahzeh routes serve only the configured font weights and preserve local assets', async t => {
   const { db, env, request } = fixture();
   t.after(() => db.close());

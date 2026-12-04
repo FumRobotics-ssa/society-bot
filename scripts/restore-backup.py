@@ -21,8 +21,8 @@ spec.loader.exec_module(legacy)
 BASE_FIELDS = {
     "users": "id username first_name last_name phone profile_json is_deleted created_at updated_at full_name",
     "places": "id name address capacity created_at map_url",
-    "events": "id name description place_id capacity max_per_user is_paid price pricing_mode fum_student_price payment_instructions starts_at ends_at active archived created_at updated_at poster_url confirmation_message registration_closes_at pending_booking_limit",
-    "orders": "id request_key user_id event_id quantity unit_price pricing_group status expires_at receipt_file_id receipt_type receipt_key reviewed_by reviewed_at created_at updated_at",
+    "events": "id name description place_id capacity max_per_user is_paid price pricing_mode fum_student_price payment_instructions starts_at ends_at active archived created_at updated_at poster_url confirmation_message registration_closes_at pending_booking_limit team_registration team_min_members",
+    "orders": "id request_key user_id event_id quantity unit_price pricing_group status expires_at receipt_file_id receipt_type receipt_key reviewed_by reviewed_at created_at updated_at team_registration receipt_prompt_id",
     "tickets": "id token checkin_code legacy_code order_id checked_in_at checked_in_by created_at",
     "admins": "user_id role created_at",
     "audit_log": "id actor_id action target details_json created_at",
@@ -42,10 +42,11 @@ SUPPORT_FIELDS = {
     "support_messages": "id ticket_id sender actor_id request_key text file_id created_at",
 }
 FIELDS = {**BEFORE_SUPPORT_FIELDS, **SUPPORT_FIELDS}
+TEAM_FIELDS = {"team_registrations": "id event_id captain_id order_id name members_json members_ready document_file_id document_name document_prompt_id updated_at"}
+ALL_FIELDS = {**FIELDS, **TEAM_FIELDS}
 OLD_TICKET_FIELDS = set(BASE_FIELDS["tickets"].split()) - {"checkin_code"}
 OLD_EVENT_FIELDS = set(BASE_FIELDS["events"].split()) - {"pricing_mode", "fum_student_price", "poster_url"}
 PRE_POSTER_EVENT_FIELDS = set(BASE_FIELDS["events"].split()) - {"poster_url"}
-OLD_ORDER_FIELDS = set(BASE_FIELDS["orders"].split()) - {"pricing_group"}
 
 
 def new_checkin_code(used):
@@ -61,7 +62,7 @@ def validate_snapshot(snapshot, include_admins=False):
     if set(snapshot) - {"format", "version", "created_at", "tables"}:
         raise ValueError("Unknown top level snapshot fields")
     tables = snapshot.get("tables")
-    if not isinstance(tables, dict) or set(tables) not in (set(BASE_FIELDS), set(HISTORICAL_FIELDS), set(BEFORE_SUPPORT_FIELDS), set(FIELDS)):
+    if not isinstance(tables, dict) or set(tables) not in (set(BASE_FIELDS), set(HISTORICAL_FIELDS), set(BEFORE_SUPPORT_FIELDS), set(FIELDS), set(ALL_FIELDS)):
         raise ValueError("Snapshot must contain exactly a supported set of backup tables")
     sql = legacy.empty_guard()
     checkin_codes = set()
@@ -72,7 +73,7 @@ def validate_snapshot(snapshot, include_admins=False):
         and re.fullmatch(r"\d{8}", str(row.get("checkin_code", "")))
         and not str(row["checkin_code"]).startswith("0")
     }
-    for table, columns in FIELDS.items():
+    for table, columns in ALL_FIELDS.items():
         rows = tables.get(table, [])
         if not isinstance(rows, list):
             raise ValueError("Expected a list of rows in table " + table)
@@ -96,10 +97,15 @@ def validate_snapshot(snapshot, include_admins=False):
                     row = {**row, "registration_closes_at": None}
                 if "pending_booking_limit" not in row:
                     row = {**row, "pending_booking_limit": None}
+                row = {"team_registration": 0, "team_min_members": 1, **row}
             if table == "event_question_settings" and isinstance(row, dict) and "max_questions" not in row:
                 row = {**row, "max_questions": 3}
-            if table == "orders" and isinstance(row, dict) and set(row) == OLD_ORDER_FIELDS:
-                row = {**row, "pricing_group": "fixed"}
+            if table == "orders" and isinstance(row, dict):
+                row = {"pricing_group": "fixed", "team_registration": 0, **row, "receipt_prompt_id": None}
+                if row["team_registration"] and "team_registrations" not in tables:
+                    raise ValueError("Restore team orders from an admin/private JSON backup or a full SQL backup")
+            if table == "team_registrations" and isinstance(row, dict):
+                row = {**row, "document_prompt_id": None}
             if table == "tickets" and isinstance(row, dict) and set(row) == OLD_TICKET_FIELDS:
                 row = {**row, "checkin_code": new_checkin_code(reserved_checkin_codes | checkin_codes)}
             elif table == "tickets" and isinstance(row, dict) and set(row) == set(BASE_FIELDS["tickets"].split()):
@@ -132,6 +138,10 @@ def validate_snapshot(snapshot, include_admins=False):
         check.executescript(text)
         if check.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Snapshot contains broken foreign keys")
+        if check.execute("""SELECT 1 FROM orders o LEFT JOIN team_registrations t ON t.order_id=o.id
+                   WHERE o.team_registration=1 AND (t.id IS NULL OR t.event_id<>o.event_id OR t.captain_id<>o.user_id
+                     OR json_array_length(t.members_json)<>o.quantity) LIMIT 1""").fetchone():
+            raise ValueError("Snapshot contains an incomplete team order")
     finally:
         check.close()
     return text, {"rows": {table: len(rows) for table, rows in tables.items()},

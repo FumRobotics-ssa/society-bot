@@ -5,6 +5,7 @@ import { receiveUpdate, runJobs } from './jobs.js';
 import { exportBackup } from './backup.js';
 import { notifyOrder } from './bot.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
+import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json;charset=utf-8', ...headers } });
 const html = text => new Response(text, { headers: { 'Content-Type': 'text/html;charset=utf-8' } });
@@ -45,7 +46,7 @@ function ticketHTML(ticket, env, print = false) {
       <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی مشهد</span></div>
     </header>`;
   const details = `<div class="ticket-content">
-      <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">بلیت رویداد</span><h2>${esc(ticket.event_name)}</h2>${ticket.place_name ? `<span class="ticket-event-place">${esc(ticket.place_name)}</span>` : ''}</section>
+      <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">${ticket.team_registration ? `بلیت تیمی · ${Number(ticket.quantity)} نفر` : 'بلیت رویداد'}</span><h2>${esc(ticket.event_name)}</h2>${ticket.place_name ? `<span class="ticket-event-place">${esc(ticket.place_name)}</span>` : ''}</section>
       ${ticket.place_address || mapUrl ? `<div class="ticket-section ticket-address"><span class="ticket-label">نشانی</span>${ticket.place_address ? `<span class="ticket-value">${esc(ticket.place_address)}</span>` : ''}${mapUrl ? `<a class="ticket-map" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">موقعیت و مسیریابی در نشان</a>` : ''}</div>` : ''}
       <div class="ticket-section ticket-status ${statusClass}"><span class="ticket-label">وضعیت ورود</span><strong>${status}</strong></div>
       <div class="ticket-section ticket-qr"><span class="ticket-label">اسکن بلیت</span><img src="/ticket/${ticket.token}/qr.svg" alt="کد QR بلیت" width="240" height="240"></div>
@@ -69,15 +70,21 @@ async function allPages(loader) {
   }
   fail('خروجی بزرگ است لطفا از بکاپ کامل دیتابیس استفاده کنید', 413);
 }
-async function receipt(env, fileId) {
+async function telegramAttachment(env, fileId, pdfOnly = false) {
   if (!fileId) fail('رسید پیدا نشد', 404);
   const response = await telegramFetch(env, 'getFile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: fileId }), signal: AbortSignal.timeout(10000) });
   const file = await response.json();
   const path = file.result?.file_path;
   if (!file.ok || !path || path.includes('..') || !/^[A-Za-z0-9_./-]+$/.test(path)) fail('دریافت رسید از تلگرام ناموفق بود', 502);
-  if (file.result.file_size > 20 * 1024 * 1024) fail('حجم رسید بیش از حد مجاز است', 413);
+  if (file.result.file_size > (pdfOnly ? MAX_TEAM_PDF_BYTES : 20 * 1024 * 1024)) fail('حجم فایل بیش از حد مجاز است', 413);
   const upstream = await telegramFile(env, path, { signal: AbortSignal.timeout(15000) });
   if (!upstream.ok) fail('دریافت فایل ناموفق بود', 502);
+  if (pdfOnly) {
+    const bytes = new Uint8Array(await upstream.arrayBuffer());
+    if (bytes.length > MAX_TEAM_PDF_BYTES) fail('حجم فایل بیش از حد مجاز است', 413);
+    if (new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-') fail('مستندات PDF معتبر نیست', 422);
+    return download(bytes, 'team-document.pdf', 'application/pdf');
+  }
   const type = upstream.headers.get('Content-Type') || '';
   const safeType = /^(image\/(png|jpeg|webp)|application\/pdf)(;|$)/.test(type) ? type : 'application/octet-stream';
   return new Response(upstream.body, { headers: { 'Content-Type': safeType, 'Content-Disposition': `${safeType.startsWith('image/') ? 'inline' : 'attachment'}; filename="receipt.${safeType.includes('pdf') ? 'pdf' : 'bin'}"` } });
@@ -130,7 +137,8 @@ async function api(request, env, store, url) {
     let { token } = await body(request); token = String(token || '').trim();
     if (token.includes('/ticket/')) token = token.split('/ticket/').at(-1).split(/[?#]/)[0];
     const ticket = await store.checkIn(token, session.user_id);
-    return json({ id: ticket.id, code: shortTicketCode(ticket.checkin_code), event_name: ticket.event_name, first_name: ticket.first_name, last_name: ticket.last_name, full_name: ticket.full_name, checked_in_at: ticket.checked_in_at, already_checked_in: ticket.already_checked_in });
+    return json({ id: ticket.id, code: shortTicketCode(ticket.checkin_code), event_name: ticket.event_name, first_name: ticket.first_name, last_name: ticket.last_name, full_name: ticket.full_name, checked_in_at: ticket.checked_in_at, already_checked_in: ticket.already_checked_in,
+      ...(ticket.team_registration ? { team_name: ticket.team_name, team_size: ticket.quantity } : {}) });
   }
   if (session.role === 'checkin') fail('دسترسی شما فقط برای ثبت ورود است', 403);
   if (path === '/api/stats' && method === 'GET') {
@@ -206,14 +214,33 @@ async function api(request, env, store, url) {
     return json(await store.approveExpiredPayment(latePayment[1], session.user_id));
   }
   const file = path.match(/^\/api\/orders\/([a-zA-Z0-9-]+)\/receipt$/);
-  if (file && method === 'GET') return receipt(env, (await store.getOrder(file[1]))?.receipt_file_id);
+  if (file && method === 'GET') return telegramAttachment(env, (await store.getOrder(file[1]))?.receipt_file_id);
+  const teamRoute = /^\/api\/orders\/([a-zA-Z0-9-]+)\/team(?:\/(document))?$/.exec(path);
+  if (teamRoute) {
+    const teams = new TeamRegistrations(store);
+    if (teamRoute[2] && method === 'GET') {
+      const team = await teams.getOrderTeam(teamRoute[1]);
+      return telegramAttachment(env, team.document_file_id, true);
+    }
+    if (!teamRoute[2] && method === 'GET') {
+      const { name, event_name, members_json, team_min_members } = await teams.getOrderTeam(teamRoute[1]);
+      return json({ name, event_name, members_json, team_min_members });
+    }
+    if (!teamRoute[2] && method === 'PATCH') {
+      const data = await body(request, 4096);
+      if (!Array.isArray(data?.teammates) || typeof data?.expected !== 'string') fail('فهرست اعضای تیم معتبر نیست');
+      const team = await teams.getOrderTeam(teamRoute[1]);
+      if (team.members_json !== data.expected) fail('فهرست اعضای تیم تغییر کرده است. صفحه را به‌روز کنید.', 409);
+      return json({ members: await teams.changeMembers(team, data.teammates, session.user_id, true) });
+    }
+  }
   if (path === '/api/support' && method === 'GET') {
     return json(await store.listSupportTickets({ ...pagination(url), status: url.searchParams.get('status') || '' }));
   }
   const support = path.match(/^\/api\/support\/(\d+)(?:\/(claim|release|close|reply|attachments\/(\d+)))?$/);
   if (support) {
     const [, id, action, messageId] = support;
-    if (method === 'GET' && messageId) return receipt(env, (await store.getSupportAttachment(id, messageId))?.file_id);
+    if (method === 'GET' && messageId) return telegramAttachment(env, (await store.getSupportAttachment(id, messageId))?.file_id);
     if (method === 'GET' && !action) {
       const ticket = await store.getSupportTicket(id);
       if (!ticket) fail('تیکت پیدا نشد', 404);
@@ -290,7 +317,7 @@ async function api(request, env, store, url) {
   }
   if (path === '/api/backup' && method === 'GET') {
     await store.audit(session.user_id, 'backup.export', 'database', {});
-    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
   }
   if (path.startsWith('/api/admins')) {
     if (session.role !== 'owner') fail('فقط مالک میتواند دسترسی مدیران را تغییر دهد', 403);

@@ -22,6 +22,13 @@ export async function criticalTelegramUpdate(env, update, actor) {
   }
   const receipt = telegramReceipt(update.message);
   if (!env.VERIFICATION_CHAT || !receipt?.file.file_id || (receipt.file.file_size || 0) > 10 * 1024 * 1024) return false;
+  const replyId = update.message?.reply_to_message?.message_id;
+  if (Number.isSafeInteger(replyId)) {
+    const target = await env.DB.prepare(`SELECT 'receipt' AS kind FROM orders WHERE user_id=? AND receipt_prompt_id=?
+      AND status='reserved' AND expires_at>unixepoch() UNION ALL
+      SELECT 'team' FROM team_registrations WHERE captain_id=? AND document_prompt_id=?`).bind(actor, replyId, actor, replyId).first();
+    if (target) return target.kind === 'receipt';
+  }
   return Boolean(await env.DB.prepare(`SELECT 1 FROM conversation_states s JOIN orders o
     ON o.id=json_extract(s.data_json,'$.order_id') AND o.user_id=s.user_id
     WHERE s.user_id=? AND s.step='payment_receipt' AND o.status='reserved' AND o.expires_at>unixepoch()`)

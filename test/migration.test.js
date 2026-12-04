@@ -171,3 +171,42 @@ test('daily backup filename has only project name and date', async () => {
   assert.equal(JSON.parse(rows.results[0].payload).filename, 'robotics-society-2026-11-14.json');
   db.close();
 });
+
+test('a private backup restores team rosters, file references and the original single ticket', async t => {
+  const db = createDatabase(); db.exec(schema);
+  const restored = createDatabase(); restored.exec(schema);
+  t.after(() => { db.close(); restored.close(); });
+  const directory = mkdtempSync(join(tmpdir(), 'robotics-team-restore-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = new Store(db);
+  await store.upsertUser({ id: 1, phone: '09123456789', full_name: 'سرپرست' });
+  const event = await store.saveEvent({ name: 'مسابقه تیمی', capacity: 6, is_paid: true, price: 15000,
+    team_registration: true, registration_closes_at: Math.floor(Date.now() / 1000) + 3600 });
+  const draft = { id: 'team-draft', name: 'تیم مدار', members_json: '["سرپرست","هم‌تیمی"]', document_file_id: 'technical-file' };
+  await store.run(`INSERT INTO team_registrations(id,event_id,captain_id,name,members_json,members_ready,document_file_id,document_name,document_prompt_id)
+    VALUES(?,?,1,?,?,1,?,'design.pdf',101)`, draft.id, event.id, draft.name, draft.members_json, draft.document_file_id);
+  const { order } = await store.reserve(1, event.id, 2, 'restore-team-order', null, null, draft);
+  await store.run('UPDATE orders SET receipt_prompt_id=102 WHERE id=?', order.id);
+  let privateBackup;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    privateBackup = options.body;
+    return new Response(null, { status: 200 });
+  });
+  await runBackup({ DB: db, BACKUP_CHAT: '-100456', S3_BUCKET: 'private', S3_ENDPOINT: 'https://backup.example.test',
+    S3_ACCESS_KEY_ID: 'fixture', S3_SECRET_ACCESS_KEY: 'fixture' }, 'team-private-test');
+  const telegram = await store.one("SELECT payload FROM outbox WHERE method='sendDocument'");
+  assert.equal('team_registrations' in JSON.parse(JSON.parse(telegram.payload)._documentText).tables, false);
+  const source = join(directory, 'backup.json'), output = join(directory, 'restore.sql');
+  writeFileSync(source, privateBackup);
+  const result = spawnSync('python', [fileURLToPath(new URL('../scripts/restore-backup.py', import.meta.url)), source, output], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  restored.exec(readFileSync(output, 'utf8'));
+  const team = await new Store(restored).one('SELECT * FROM team_registrations WHERE order_id=?', order.id);
+  assert.equal(team.members_json, draft.members_json);
+  assert.equal(team.document_file_id, 'technical-file');
+  assert.equal(team.document_prompt_id, null);
+  const saved = await new Store(restored).getOrder(order.id);
+  assert.equal(saved.tickets.length, 1);
+  assert.equal(saved.tickets[0].token, order.tickets[0].token);
+  assert.equal(saved.receipt_prompt_id, null);
+});

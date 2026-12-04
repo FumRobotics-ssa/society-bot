@@ -3,7 +3,7 @@ import { configuredStudentNumberLength, normalizeDigits, resolveEventPricing } f
 export const SUPPORT_CONTACT = 'به اکانت پشتیبانی انجمن رباتیک دانشگاه فردوسی مشهد @FUMrs_admin پیام بدهید.';
 export const SUPPORT_STATUSES = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ شما', closed: 'بسته' };
 const USER_FULL_NAME = "COALESCE(NULLIF(u.full_name,''),trim(u.first_name || ' ' || u.last_name))";
-const SUPPORT_TICKET = `SELECT s.*, o.user_id, o.status AS order_status, o.quantity, o.unit_price,
+const SUPPORT_TICKET = `SELECT s.*, o.user_id, o.status AS order_status, o.quantity, o.unit_price,o.team_registration,
   e.name AS event_name, u.first_name, u.last_name, ${USER_FULL_NAME} AS full_name
   FROM support_tickets s JOIN orders o ON o.id=s.order_id JOIN events e ON e.id=o.event_id
   JOIN users u ON u.id=o.user_id`;
@@ -11,12 +11,14 @@ const SUPPORT_TICKET = `SELECT s.*, o.user_id, o.status AS order_status, o.quant
 export function displayName(user) {
   return user.full_name || [user.first_name, user.last_name].filter(Boolean).join(' ');
 }
+export function orderAmount(order) { return Number(order.unit_price) * (order.team_registration ? 1 : Number(order.quantity)); }
 
 const OCCUPIED = "(status='approved' OR (status IN ('reserved','pending') AND expires_at>unixepoch()))";
 const PENDING_SEATS = `COALESCE((SELECT SUM(quantity) FROM orders WHERE event_id=e.id
   AND status IN ('reserved','pending') AND expires_at>unixepoch()),0)`;
 const PENDING_LIMIT = 'MIN(e.capacity,COALESCE(e.pending_booking_limit,MAX(e.max_per_user,(e.capacity*3+3)/4)))';
-const REGISTRATION_OPEN = 'e.archived=0 AND e.active=1 AND (e.registration_closes_at IS NULL OR e.registration_closes_at>unixepoch())';
+const REGISTRATION_OPEN = `e.archived=0 AND e.active=1 AND (e.registration_closes_at IS NULL OR e.registration_closes_at>unixepoch())
+  AND (e.team_registration=0 OR COALESCE(unixepoch(NULLIF(e.starts_at,'')),unixepoch()+1)>unixepoch())`;
 const QUESTIONS_OPEN = 'e.archived=0 AND s.enabled=1 AND s.closes_at>unixepoch()';
 const QUESTION_WINDOW = `EXISTS (
   SELECT 1 FROM event_question_settings s WHERE s.event_id=e.id AND ${QUESTIONS_OPEN}
@@ -38,6 +40,9 @@ const ERRORS = {
   PRICE_CHANGED: 'تعرفه این رویداد از زمان نمایش خلاصه سفارش تغییر کرده است؛ مبلغ جدید را بررسی کنید',
   QUESTION_UNAVAILABLE: 'ارسال سؤال برای این رویداد بسته است یا ثبت‌نام شما در آن تأیید نشده است',
   QUESTION_LIMIT: 'به سقف تعداد سؤال‌های این رویداد رسیده‌اید',
+  TEAM_EXISTS: 'برای این رویداد یک تیم فعال دارید. از «بلیت‌های من» همان سفارش را باز کنید.',
+  TEAM_EVENT_LOCKED: 'نوع ثبت‌نام و حداقل اعضا پس از ثبت اولین سفارش قابل تغییر نیست.',
+  TEAM_DRAFT_CHANGED: 'اطلاعات تیم تغییر کرده است. خلاصهٔ تازه را بررسی کنید.',
 };
 
 export function domainError(code, message) {
@@ -406,7 +411,7 @@ export class Store {
   async saveEvent(data, id = null) {
     const old = id ? await this.getEvent(int(id, 'شناسه رویداد')) : null;
     if (id && !old) throw domainError('NOT_FOUND', 'رویداد پیدا نشد');
-    const v = { active: 1, max_per_user: 1, is_paid: 0, price: 0, ...(old || {}), ...data };
+    const v = { active: 1, max_per_user: 1, is_paid: 0, price: 0, team_min_members: 1, ...(old || {}), ...data };
     const placeId = v.place_id ? int(v.place_id, 'شناسه مکان') : null;
     const place = placeId ? await this.one('SELECT * FROM places WHERE id=?', placeId) : null;
     if (placeId && !place) throw domainError('NOT_FOUND', 'مکان پیدا نشد');
@@ -426,6 +431,10 @@ export class Store {
       ? Number(submittedPrice > 0 || fumStudentPrice > 0)
       : flag(v.is_paid);
     const price = pricingMode === 'differentiated' ? submittedPrice : paid ? submittedPrice : 0;
+    const teamRegistration = flag(v.team_registration);
+    const teamMin = teamRegistration ? int(v.team_min_members, 'حداقل اعضای تیم', Math.min(3, capacity)) : 1;
+    if (teamRegistration && (pricingMode !== 'fixed' || price <= 0))
+      throw domainError('INVALID_INPUT', 'برای ثبت‌نام تیمی یک مبلغ ثابت و غیرصفر برای کل تیم تعیین کنید');
     const startsAt = string(v.starts_at, 'زمان رویداد', 100);
     if (startsAt && !Number.isFinite(Date.parse(startsAt))) throw domainError('INVALID_INPUT', 'زمان رویداد معتبر نیست');
     const endsAt = string(v.ends_at, 'زمان پایان رویداد', 100);
@@ -437,16 +446,18 @@ export class Store {
     }
     const posterUrl = string(v.poster_url || '', 'پوستر رویداد', 500000);
     const registrationClosesAt = v.registration_closes_at == null ? null : int(v.registration_closes_at, 'مهلت ثبت‌نام', 253402300799);
+    if (teamRegistration && !registrationClosesAt && !startsAt)
+      throw domainError('INVALID_INPUT', 'برای ثبت‌نام تیمی تاریخ شروع یا مهلت ثبت‌نام رویداد را مشخص کنید');
     const values = [string(v.name, 'نام رویداد', 200, true), string(v.description, 'توضیحات', 3500), placeId, capacity,
-      int(v.max_per_user, 'سقف هر نفر', 100), paid, price, pricingMode, fumStudentPrice,
-      string(v.payment_instructions, 'دستور پرداخت', 1500), startsAt, endsAt, posterUrl, flag(v.active), registrationClosesAt, pendingLimit];
+      teamRegistration ? 3 : int(v.max_per_user, 'سقف هر نفر', 100), paid, price, pricingMode, fumStudentPrice,
+      string(v.payment_instructions, 'دستور پرداخت', 1500), startsAt, endsAt, posterUrl, flag(v.active), registrationClosesAt, pendingLimit, teamRegistration, teamMin];
     const settings = data.question_settings === undefined ? null : questionSettingsValues(data.question_settings);
     const event = id
       ? this.stmt(`UPDATE events SET name=?,description=?,place_id=?,capacity=?,max_per_user=?,is_paid=?,price=?,
-        pricing_mode=?,fum_student_price=?,payment_instructions=?,starts_at=?,ends_at=?,poster_url=?,active=?,registration_closes_at=?,pending_booking_limit=?,updated_at=unixepoch()
+        pricing_mode=?,fum_student_price=?,payment_instructions=?,starts_at=?,ends_at=?,poster_url=?,active=?,registration_closes_at=?,pending_booking_limit=?,team_registration=?,team_min_members=?,updated_at=unixepoch()
         WHERE id=?${settings ? ' AND archived=0' : ''}`, ...values, Number(id))
-      : this.stmt(`INSERT INTO events(name,description,place_id,capacity,max_per_user,is_paid,price,pricing_mode,fum_student_price,payment_instructions,starts_at,ends_at,poster_url,active,registration_closes_at,pending_booking_limit)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...values);
+      : this.stmt(`INSERT INTO events(name,description,place_id,capacity,max_per_user,is_paid,price,pricing_mode,fum_student_price,payment_instructions,starts_at,ends_at,poster_url,active,registration_closes_at,pending_booking_limit,team_registration,team_min_members)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...values);
     let saved, savedSettings;
     try {
       if (settings) {
@@ -527,8 +538,11 @@ export class Store {
     return `SELECT o.*,e.name AS event_name,e.description AS event_description,e.payment_instructions,e.starts_at,
       ${QUESTION_WINDOW} AS questions_open,
       e.is_paid,e.price,e.capacity,e.max_per_user,p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,
-      u.first_name,u.last_name,u.phone,u.username,${USER_FULL_NAME} AS full_name FROM orders o JOIN events e ON e.id=o.event_id
-      JOIN users u ON u.id=o.user_id LEFT JOIN places p ON p.id=e.place_id`;
+      u.first_name,u.last_name,u.phone,u.username,${USER_FULL_NAME} AS full_name,
+      tr.name AS team_name,tr.members_json AS team_members,tr.document_name AS team_document_name
+      FROM orders o JOIN events e ON e.id=o.event_id
+      JOIN users u ON u.id=o.user_id LEFT JOIN places p ON p.id=e.place_id
+      LEFT JOIN team_registrations tr ON tr.order_id=o.id`;
   }
   async getEventPricing(userId, eventId, exactStudentNumberLength = null, { requirePhone = false, allowGuest = false } = {}) {
     userId = int(userId, 'شناسه کاربر'); eventId = int(eventId, 'شناسه رویداد');
@@ -542,20 +556,24 @@ export class Store {
       requires_tariff_choice: event.pricing_mode === 'differentiated' && user.profile.short_registration === true
         && !Object.hasOwn(user.profile, 'is_fum_student') };
   }
-  async quoteOrder(userId, eventId, quantity, exactStudentNumberLength = null) {
+  async quoteOrder(userId, eventId, quantity, exactStudentNumberLength = null, team = false) {
     quantity = int(quantity, 'تعداد بلیت', 100);
     const pricing = await this.getEventPricing(userId, eventId, exactStudentNumberLength);
     if (pricing.requires_student_number) throw domainError('STUDENT_PROFILE_INCOMPLETE');
-    const total_price = pricing.unit_price * quantity;
+    if (Boolean(pricing.event.team_registration) !== team)
+      throw domainError('INVALID_INPUT', 'برای ادامه از دکمهٔ ثبت‌نام همین رویداد استفاده کنید');
+    const total_price = pricing.unit_price * (team ? 1 : quantity);
     if (!Number.isSafeInteger(total_price)) throw domainError('INVALID_INPUT', 'مبلغ کل معتبر نیست');
-    return { event_id: pricing.event.id, quantity, pricing_group: pricing.pricing_group, unit_price: pricing.unit_price, total_price };
+    return { event_id: pricing.event.id, quantity, pricing_group: pricing.pricing_group, unit_price: pricing.unit_price, total_price,
+      ...(team ? { team_registration: 1 } : {}) };
   }
-  async reserve(userId, eventId, quantity, key, expectedQuote = null, exactStudentNumberLength = null) {
+  async reserve(userId, eventId, quantity, key, expectedQuote = null, exactStudentNumberLength = null, teamDraft = null) {
     userId = int(userId, 'شناسه کاربر'); eventId = int(eventId, 'شناسه رویداد'); quantity = int(quantity, 'تعداد بلیت', 100);
     key = string(key, 'شناسه درخواست', 200, true);
     const existing = await this.one('SELECT id,user_id,event_id,quantity FROM orders WHERE request_key=?', key);
     if (existing) return this.existingReservation(existing, userId, eventId, quantity);
-    const quote = await this.quoteOrder(userId, eventId, quantity, exactStudentNumberLength);
+    const team = Number(Boolean(teamDraft));
+    const quote = await this.quoteOrder(userId, eventId, quantity, exactStudentNumberLength, Boolean(team));
     if (expectedQuote && (expectedQuote.pricing_group !== quote.pricing_group || Number(expectedQuote.unit_price) !== quote.unit_price || Number(expectedQuote.quantity) !== quantity)) {
       throw domainError('PRICE_CHANGED');
     }
@@ -577,16 +595,22 @@ export class Store {
     }
     let tickets;
     for (let attempt = 0; attempt < 5; attempt++) {
-      tickets = ticketBatch(quantity);
+      tickets = ticketBatch(team ? 1 : quantity);
       try {
         const results = await this.db.batch([
-          this.stmt(`INSERT INTO orders(id,request_key,user_id,event_id,quantity,unit_price,pricing_group,status,expires_at)
-            SELECT ?,?,u.id,e.id,?,?,?,?,CASE WHEN ?>0 THEN unixepoch()+900 ELSE NULL END
-            FROM events e,users u WHERE e.id=? AND u.id=? AND ${REGISTRATION_OPEN} AND u.is_deleted=0 AND ${pricingGuard}
-              AND (?=0 OR ${PENDING_SEATS}+?<=${PENDING_LIMIT})`,
+          this.stmt(`INSERT INTO orders(id,request_key,user_id,event_id,quantity,unit_price,pricing_group,status,expires_at,team_registration)
+            SELECT ?,?,u.id,e.id,?,?,?,?,CASE WHEN ?>0 THEN unixepoch()+900 ELSE NULL END,?
+            FROM events e,users u WHERE e.id=? AND u.id=? AND ${REGISTRATION_OPEN} AND u.is_deleted=0 AND e.team_registration=? AND ${pricingGuard}
+              AND (?=0 OR ${PENDING_SEATS}+?<=${PENDING_LIMIT})
+              ${team ? `AND u.phone<>'' AND ? BETWEEN e.team_min_members AND 3 AND EXISTS(
+                SELECT 1 FROM team_registrations WHERE id=? AND captain_id=u.id AND event_id=e.id AND order_id IS NULL
+                  AND members_ready=1 AND name<>'' AND name=? AND members_json=? AND document_file_id<>'' AND document_file_id=? AND json_array_length(members_json)=?)` : ''}`,
             id, key, quantity, quote.unit_price, quote.pricing_group,
-            quote.unit_price > 0 ? 'reserved' : 'approved', quote.unit_price,
-            eventId, userId, ...pricingValues, quote.unit_price, quantity),
+            quote.unit_price > 0 ? 'reserved' : 'approved', quote.unit_price, team,
+            eventId, userId, team, ...pricingValues, quote.unit_price, quantity,
+            ...(team ? [quantity, teamDraft.id, teamDraft.name, teamDraft.members_json, teamDraft.document_file_id, quantity] : [])),
+          ...(team ? [this.stmt(`UPDATE team_registrations SET order_id=?,document_prompt_id=NULL,updated_at=unixepoch()
+            WHERE id=? AND changes()>0`, id, teamDraft.id)] : []),
           this.stmt(`INSERT INTO tickets(id,token,checkin_code,order_id)
             SELECT json_extract(value,'$.id'),json_extract(value,'$.token'),json_extract(value,'$.checkin_code'),? FROM json_each(?)
             WHERE EXISTS(SELECT 1 FROM orders WHERE id=?)`, id, JSON.stringify(tickets), id),
@@ -598,7 +622,7 @@ export class Store {
             const pending = await this.one(`SELECT ${PENDING_SEATS}+?>${PENDING_LIMIT} AS is_full FROM events e WHERE e.id=?`, quantity, eventId);
             if (pending?.is_full) throw domainError(event.remaining < quantity ? 'EVENT_FULL' : 'PENDING_RESERVATION_LIMIT');
           }
-          throw domainError('PRICE_CHANGED');
+          throw domainError(team ? 'TEAM_DRAFT_CHANGED' : 'PRICE_CHANGED');
         }
         break;
       } catch (e) {
@@ -670,11 +694,12 @@ export class Store {
     if (order.status !== 'expired' || order.unit_price <= 0) {
       throw domainError('ORDER_NOT_EXPIRED', 'فقط پرداخت سفارش‌های منقضی دارای هزینه را می‌توان از این مسیر تأیید کرد');
     }
-    if (order.tickets.length > order.quantity) {
+    const ticketCount = order.team_registration ? 1 : order.quantity;
+    if (order.tickets.length > ticketCount) {
       throw domainError('ORDER_TICKETS_MISMATCH', 'تعداد بلیت‌های سفارش با تعداد خرید یکسان نیست');
     }
     const actor = int(actorId, 'شناسه مدیر');
-    const missing = order.quantity - order.tickets.length;
+    const missing = ticketCount - order.tickets.length;
     const notification = `late-payment:${order.id}`;
     for (let attempt = 0; attempt < 5; attempt++) {
       const tickets = ticketBatch(missing);
@@ -690,7 +715,7 @@ export class Store {
       steps.push(
         this.stmt(`INSERT INTO audit_log(actor_id,action,target,details_json)
           SELECT ?,'approve_expired_payment',?,json_object('quantity',?,'amount',?) WHERE changes()>0`,
-          actor, order.id, order.quantity, order.quantity * order.unit_price),
+          actor, order.id, order.quantity, orderAmount(order)),
         this.stmt(`INSERT INTO outbox(id,method,payload,dedupe_key)
           SELECT ?,'__notify_late_payment',json_object('order_id',?),? WHERE changes()>0
           ON CONFLICT(dedupe_key) DO NOTHING`, notification, order.id, notification),
@@ -720,11 +745,12 @@ export class Store {
   }
   ticketSelect() {
     return `SELECT t.*,o.user_id,o.event_id,o.quantity,o.status AS order_status,o.expires_at,o.unit_price,o.pricing_group,
+      o.team_registration,tr.name AS team_name,
       CASE WHEN t.checked_in_at IS NOT NULL THEN 'attended' ELSE o.status END AS status,
       e.name AS event_name,e.starts_at,e.poster_url,p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,
       u.first_name,u.last_name,u.phone,u.username,${USER_FULL_NAME} AS full_name
       FROM tickets t JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id
-      JOIN users u ON u.id=o.user_id LEFT JOIN places p ON p.id=e.place_id`;
+      JOIN users u ON u.id=o.user_id LEFT JOIN places p ON p.id=e.place_id LEFT JOIN team_registrations tr ON tr.order_id=o.id`;
   }
   async getTicketsByOrder(id) { return this.all(`${this.ticketSelect()} WHERE t.order_id=? ORDER BY t.rowid`, String(id)); }
   async listTickets({ eventId, userId, limit = 100, offset = 0 } = {}) {
@@ -786,10 +812,10 @@ export class Store {
     return { expired: expired.meta.changes };
   }
   async getSupportOrder(orderId, userId) {
-    return this.one(`SELECT o.id,e.name AS event_name,s.id AS ticket_id FROM orders o
+    return this.one(`SELECT o.id,o.team_registration,e.name AS event_name,s.id AS ticket_id FROM orders o
       JOIN events e ON e.id=o.event_id JOIN users u ON u.id=o.user_id AND u.is_deleted=0
       LEFT JOIN support_tickets s ON s.order_id=o.id
-      WHERE o.id=? AND o.user_id=? AND o.unit_price>0 AND (o.status='expired' OR s.id IS NOT NULL)`,
+      WHERE o.id=? AND o.user_id=? AND o.unit_price>0 AND (o.status='expired' OR o.team_registration=1 OR s.id IS NOT NULL)`,
       String(orderId), int(userId, 'شناسه کاربر'));
   }
   async getSupportTicket(ticketId, userId = null) {
@@ -821,7 +847,7 @@ export class Store {
     await this.db.batch([
       this.stmt(`INSERT INTO support_tickets(order_id)
         SELECT o.id FROM orders o JOIN users u ON u.id=o.user_id AND u.is_deleted=0
-        WHERE o.id=? AND o.user_id=? AND o.unit_price>0 AND o.status='expired'
+        WHERE o.id=? AND o.user_id=? AND o.unit_price>0 AND (o.status='expired' OR o.team_registration=1)
         ON CONFLICT(order_id) DO NOTHING`, id, actor),
       this.stmt(`INSERT INTO support_messages(ticket_id,sender,actor_id,request_key,text,file_id)
         SELECT s.id,'user',o.user_id,?,?,? FROM support_tickets s
@@ -906,7 +932,7 @@ export class Store {
       (SELECT COUNT(*) FROM orders WHERE status='pending' AND expires_at>unixepoch()) AS pending_orders,
       (SELECT COUNT(*) FROM tickets t JOIN orders o ON o.id=t.order_id WHERE o.status='approved') AS tickets,
       (SELECT COUNT(*) FROM tickets t JOIN orders o ON o.id=t.order_id WHERE o.status='approved' AND t.checked_in_at IS NOT NULL) AS attended,
-      (SELECT COALESCE(SUM(quantity*unit_price),0) FROM orders WHERE status='approved') AS revenue`);
+      (SELECT COALESCE(SUM(unit_price*CASE WHEN team_registration=1 THEN 1 ELSE quantity END),0) FROM orders WHERE status='approved') AS revenue`);
   }
   async audit(actorId, action, target = '', details = {}) {
     await this.run('INSERT INTO audit_log(actor_id,action,target,details_json) VALUES(?,?,?,?)', actorId == null ? null : Number(actorId), String(action), String(target), JSON.stringify(details));
