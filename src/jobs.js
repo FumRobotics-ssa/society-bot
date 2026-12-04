@@ -172,7 +172,7 @@ const posterFileIds = new Map();
 
 async function telegram(method, data, env, timeout) {
   if (!/^[A-Za-z]+$/.test(method)) throw new Error('Unknown Telegram method');
-  const { _documentText, filename, _eventPosterId, _fallbackToText, _optionalPoster, _attachPoster, ...fields } = data;
+  const { _documentText, filename, _eventPosterId, _fallbackToText, _optionalPoster, _attachPoster, _filePrompt, ...fields } = data;
   let poster;
   if (_eventPosterId) {
     const stored = await env.DB.prepare('SELECT poster_url FROM events WHERE id=?').bind(_eventPosterId).first('poster_url');
@@ -299,6 +299,17 @@ export async function processOutbox(env, limit = 8, lane = null) {
         }
         const timeout = receiptDelivery || editingPoster || payload._optionalPoster ? 25000 : payload._fallbackToText ? 6000 : 10000;
         const result = await telegram(job.method, payload, env, timeout);
+        if (job.method === 'sendMessage' && payload._filePrompt && Number.isSafeInteger(result?.message_id)) {
+          const { kind, id } = payload._filePrompt;
+          const target = kind === 'team'
+            ? env.DB.prepare('UPDATE team_registrations SET document_prompt_id=? WHERE id=? AND captain_id=? AND order_id IS NULL')
+            : env.DB.prepare("UPDATE orders SET receipt_prompt_id=? WHERE id=? AND user_id=? AND status='reserved'");
+          await env.DB.batch([
+            target.bind(result.message_id, id, payload.chat_id),
+            env.DB.prepare("UPDATE outbox SET status='sent',sent_at=?,last_error=NULL WHERE id=? AND lease_until=?").bind(now(), job.id, job.lease_until),
+          ]);
+          continue;
+        }
         if (job.method === 'sendMessage' && payload._attachPoster && Number.isSafeInteger(result?.message_id)) {
           const { photo, _eventPosterId } = payload._attachPoster;
           const edit = {

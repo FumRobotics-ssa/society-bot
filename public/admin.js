@@ -303,7 +303,12 @@ function eventRegistrationStats(event) {
   meter.setAttribute('aria-label', 'ظرفیت اشغال‌شده');
 
   const metrics = el('dl', null, 'event-registration-metrics');
-  const values = [
+  const values = yes(event.team_registration) ? [
+    ['تیم قطعی', event.registered_users, 'تیم'],
+    ['اعضای ثبت‌نام قطعی', event.approved_tickets, 'نفر'],
+    ['حضور ثبت‌شده', event.checked_in_tickets, 'تیم'],
+    ['رزرو موقت', event.held_tickets, 'نفر'],
+  ] : [
     ['ثبت‌نام‌کنندهٔ قطعی', event.registered_users, 'نفر'],
     ['حضور ثبت‌شده', event.checked_in_tickets, 'نفر'],
     ['بلیت تأییدشده', event.approved_tickets, 'بلیت'],
@@ -464,6 +469,8 @@ function editEvent(event = null, { copy = false } = {}) {
   $('event-form-title').textContent = copy ? 'پیش‌نویس رویداد جدید' : event ? 'ویرایش رویداد' : 'رویداد جدید';
   ['name', 'description', 'place_id', 'capacity', 'max_per_user', 'price', 'payment_instructions'].forEach((key) => { form.elements.namedItem(key).value = event?.[key] ?? (key === 'max_per_user' ? 1 : key === 'price' ? 0 : ''); });
   form.elements.namedItem('pending_booking_limit').value = event?.pending_booking_limit ?? '';
+  $('team-registration').checked = !copy && yes(event?.team_registration);
+  form.elements.namedItem('team_min_members').value = copy ? 1 : event?.team_min_members ?? 1;
   form.elements.namedItem('pricing_mode').value = event?.pricing_mode || 'fixed';
   form.elements.namedItem('public_price').value = event?.price ?? 0;
   form.elements.namedItem('fum_student_price').value = event?.fum_student_price ?? 0;
@@ -498,10 +505,22 @@ function editEvent(event = null, { copy = false } = {}) {
   form.hidden = false; form.scrollIntoView({ behavior: 'smooth', block: 'start' }); form.elements.namedItem('name').focus();
 }
 function updateEventPricingFields() {
+  const team = $('team-registration').checked;
+  const form = $('event-form');
+  $('team-event-settings').hidden = !team;
+  $('event-person-limit').hidden = team;
+  form.elements.namedItem('max_per_user').disabled = team;
+  if (team) {
+    $('event-pricing-mode').value = 'fixed';
+    form.elements.namedItem('is_paid').checked = true;
+  }
+  $('event-pricing-mode').disabled = team;
+  form.elements.namedItem('is_paid').disabled = team;
+  $('event-price-label').textContent = team ? 'هزینهٔ کل تیم به تومان' : 'قیمت هر بلیت به تومان';
   const differentiated = $('event-pricing-mode').value === 'differentiated';
   $('fixed-price-fields').hidden = differentiated;
   $('differentiated-price-fields').hidden = !differentiated;
-  $('is-paid-label').hidden = differentiated;
+  $('is-paid-label').hidden = differentiated || team;
   $('fixed-price-fields').querySelectorAll('input').forEach((input) => { input.disabled = differentiated; });
   $('differentiated-price-fields').querySelectorAll('input').forEach((input) => { input.disabled = !differentiated; });
 }
@@ -516,10 +535,17 @@ function showPlaces() {
 }
 async function showOrders() {
   const data = array(await api(query('/api/orders', { status: $('order-status').value, eventId: $('orders-event').value, limit: 50, offset: state.pages.orders * 50 })), 'orders');
-  const tariff = order => order.pricing_group === 'fum_student' ? 'فردوسی (خوداظهاری)' : order.pricing_group === 'general' ? 'عموم' : 'یکسان برای همه';
+  const tariff = order => yes(order.team_registration) ? 'مبلغ کل تیم' : order.pricing_group === 'fum_student' ? 'فردوسی (خوداظهاری)' : order.pricing_group === 'general' ? 'عموم' : 'یکسان برای همه';
   table($('orders-list'), ['سفارش', 'شرکت‌کننده', 'رویداد', 'تعداد', 'گروه تعرفه', 'مبلغ به تومان', 'وضعیت', 'بررسی'], data.map((order) => {
     const actions = el('div', null, 'actions');
-    const total = Number(order.quantity) * Number(order.unit_price);
+    const isTeam = yes(order.team_registration);
+    const total = Number(order.unit_price) * (isTeam ? 1 : Number(order.quantity));
+    const participant = el('div', person(order));
+    if (isTeam) {
+      participant.append(el('strong', order.team_name), el('small', JSON.parse(order.team_members || '[]').join('، ')));
+      if (order.team_document_name) actions.append(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document'));
+      if (['reserved', 'pending', 'approved'].includes(order.status)) actions.append(button('مدیریت اعضا', () => showTeamEditor(order.id)));
+    }
     if (order.receipt_file_id) actions.append(link('مشاهده رسید', '/api/orders/' + encodeURIComponent(order.id) + '/receipt', 'button secondary small', true));
     if (order.status === 'pending') {
       [true, false].forEach((approve) => actions.append(button(approve ? 'تأیید پرداخت' : 'رد پرداخت', async () => {
@@ -529,16 +555,29 @@ async function showOrders() {
     }
     if (order.status === 'expired' && total > 0) {
       actions.append(button('تأیید پرداخت و صدور بلیت', async () => {
-        const details = `${person(order)} · ${eventName(order)}\n${number(order.quantity)} بلیت · ${number(total)} تومان`;
+        const details = `${isTeam ? order.team_name : person(order)} · ${eventName(order)}\n${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'} · ${number(total)} تومان`;
         if (!confirm(`${details}\n\nواریز این مبلغ را در حساب مقصد بررسی کرده‌اید و بلیت صادر شود؟`)) return;
         const saved = await api('/api/orders/' + encodeURIComponent(order.id) + '/approve-expired-payment', { method: 'POST', body: { confirmed: true } });
         await load();
         toast(saved.already_reviewed ? 'این سفارش قبلاً تأیید شده است' : 'بلیت صادر شد و پیام آن در صف ارسال قرار گرفت');
       }, 'button small'));
     }
-    return [order.id, person(order), eventName(order), number(order.quantity), tariff(order), number(total), badge(order.status), actions];
+    return [order.id, participant, eventName(order), number(order.quantity), tariff(order), number(total), badge(order.status), actions];
   }));
   pager($('orders-list'), 'orders', data.length);
+}
+async function showTeamEditor(id) {
+  const path = '/api/orders/' + encodeURIComponent(id) + '/team';
+  const team = await api(path);
+  const dialog = $('team-dialog');
+  const [captain, ...teammates] = JSON.parse(team.members_json);
+  dialog.dataset.path = path;
+  dialog.dataset.expected = team.members_json;
+  $('team-editor-title').textContent = `${team.name} · ${team.event_name}`;
+  $('team-editor-captain').textContent = `سرپرست تیم: ${captain}`;
+  $('team-editor-members').value = teammates.join('\n');
+  $('team-editor-limit').textContent = `تعداد اعضا با سرپرست از ${number(team.team_min_members)} تا ۳ نفر است.`;
+  dialog.showModal();
 }
 async function showSupport() {
   const status = $('support-filter').value, page = state.pages.support;
@@ -567,10 +606,11 @@ async function showSupportThread(id, offset = 0) {
   $('support-title').textContent = `تیکت #${id} · ${supportStatuses[ticket.status]}`;
   $('support-summary').replaceChildren(
     el('p', `${ticket.event_name} · ${person(ticket)}`),
-    el('p', `سفارش ${ticket.order_id} · ${statusNames[ticket.order_status] || ticket.order_status} · ${number(ticket.quantity * ticket.unit_price)} تومان`, 'muted support-order'),
+    el('p', `سفارش ${ticket.order_id} · ${statusNames[ticket.order_status] || ticket.order_status} · ${number(ticket.unit_price * (yes(ticket.team_registration) ? 1 : ticket.quantity))} تومان`, 'muted support-order'),
   );
   const actions = $('support-actions');
   actions.replaceChildren();
+  if (yes(ticket.team_registration)) actions.append(button('مدیریت اعضای تیم', () => showTeamEditor(ticket.order_id)));
   const mine = String(ticket.assigned_to) === String(state.me.user_id);
   const open = ticket.status !== 'closed';
   const apply = async operation => {
@@ -786,7 +826,7 @@ async function navigate(view) {
 }
 function showLogin(message) {
   stopCamera();
-  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog']) if ($(id).open) $(id).close();
+  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog']) if ($(id).open) $(id).close();
   $('app').hidden = true; $('login').hidden = false; $('login-message').textContent = message;
 }
 async function session() {
@@ -823,6 +863,7 @@ async function checkin() {
     const ticket = data.ticket || data;
     result.className = 'panel scan-result success';
     result.replaceChildren(el('span', '✓', 'scan-symbol'), el('h2', data.already_checked_in || data.already ? 'ورود قبلا ثبت شده' : 'ورود ثبت شد'), el('p', person(ticket)), el('p', eventName(ticket)), el('p', ticket.code ? 'کد بلیت ' + ticket.code : 'بلیت معتبر است'));
+    if (ticket.team_name) result.append(el('p', `تیم ${ticket.team_name} · ${number(ticket.team_size)} نفر`));
     $('checkin-token').value = ''; $('checkin-token').focus();
   } catch (error) {
     result.className = 'panel scan-result failure'; result.replaceChildren(el('span', '×', 'scan-symbol'), el('h2', 'ورود ثبت نشد'), el('p', error.message));
@@ -919,13 +960,16 @@ $('event-form').addEventListener('submit', (event) => {
     if (endTime && !startsAt) throw new Error('برای ثبت زمان پایان، زمان شروع را هم مشخص کنید');
     const endsAt = endTime ? jalaliTimeToIso(parseJalaliDate(endDay || startDay), endTime) : '';
     const pricingMode = values.get('pricing_mode') || 'fixed';
-    const fixedPaid = values.has('is_paid');
+    const teamRegistration = values.has('team_registration');
+    const fixedPaid = teamRegistration || values.has('is_paid');
     const publicPrice = pricingMode === 'differentiated' ? Number(values.get('public_price')) : fixedPaid ? Number(values.get('price')) : 0;
     const studentPrice = pricingMode === 'differentiated' ? Number(values.get('fum_student_price')) : 0;
     const isPaid = pricingMode === 'differentiated' ? publicPrice > 0 || studentPrice > 0 : fixedPaid;
     const posterUrl = values.get('poster_url') || '';
     const body = { name: values.get('name').trim(), description: values.get('description').trim(), place_id: values.get('place_id') ? Number(values.get('place_id')) : null, capacity: Number(values.get('capacity')), max_per_user: Number(values.get('max_per_user')), price: publicPrice, fum_student_price: studentPrice, pricing_mode: pricingMode, poster_url: posterUrl, payment_instructions: values.get('payment_instructions').trim(), starts_at: startsAt, ends_at: endsAt, is_paid: isPaid, active: values.has('active') };
     body.pending_booking_limit = values.get('pending_booking_limit') ? Number(values.get('pending_booking_limit')) : null;
+    body.team_registration = teamRegistration;
+    body.team_min_members = Number(values.get('team_min_members'));
     const registrationDay = $('registration-date').value, registrationTime = $('registration-time').value;
     if (registrationTime && !registrationDay) throw new Error('تاریخ پایان ثبت‌نام را انتخاب کنید');
     body.registration_closes_at = registrationDay ? Date.parse(jalaliTimeToIso(parseJalaliDate(registrationDay), registrationTime || '23:59')) / 1000 : null;
@@ -944,6 +988,18 @@ $('event-form').addEventListener('submit', (event) => {
   });
 });
 $('event-pricing-mode').addEventListener('change', updateEventPricingFields);
+$('team-registration').addEventListener('change', updateEventPricingFields);
+$('team-editor-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const dialog = $('team-dialog');
+  const teammates = $('team-editor-members').value.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+  action(event.submitter, async () => {
+    await api(dialog.dataset.path, { method: 'PATCH', body: { expected: dialog.dataset.expected, teammates } });
+    dialog.close();
+    if (state.view === 'orders') await showOrders();
+    toast('فهرست اعضای تیم ذخیره شد');
+  });
+});
 $('event-poster-file').addEventListener('change', () => {
   const file = $('event-poster-file').files?.[0];
   if (!file) return;
