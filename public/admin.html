@@ -188,7 +188,7 @@
               <option value="all">همهٔ کاربران ثبت‌نام‌شده</option>
               <option value="events">ثبت‌نام قطعی در رویدادهای انتخابی</option>
               <option value="exclude">همه به‌جز ثبت‌نام قطعی در رویدادهای انتخابی</option>
-              <option value="user">یک کاربر</option>
+              <option value="users">کاربران انتخابی</option>
             </select>
           </label>
           <fieldset id="broadcast-event-fields" class="broadcast-fields" hidden>
@@ -198,18 +198,21 @@
             <div id="broadcast-events" class="broadcast-options"></div>
           </fieldset>
           <fieldset id="broadcast-user-fields" class="broadcast-fields" hidden>
-            <legend>کاربر</legend>
+            <legend>انتخاب کاربران</legend>
             <label for="broadcast-user-search">نام، نام کاربری یا شناسهٔ تلگرام</label>
             <div class="jalali-input-row"><input id="broadcast-user-search" type="search" autocomplete="off" maxlength="100"><button id="broadcast-find-user" class="button secondary" type="button">جستجو</button></div>
             <div id="broadcast-users" class="broadcast-options"></div>
+            <p id="broadcast-selected-count" class="muted" role="status" hidden></p>
+            <ul id="broadcast-selected-users" class="broadcast-user-list" aria-label="کاربران انتخاب‌شده" hidden></ul>
           </fieldset>
           <div class="form-actions"><button id="broadcast-preview" class="button secondary" type="button">بررسی گیرنده‌ها</button><span id="broadcast-audience-result" class="broadcast-audience-result" role="status"></span></div>
+          <ul id="broadcast-preview-users" class="broadcast-user-list" aria-label="فهرست نهایی گیرنده‌ها" hidden></ul>
           <label>متن پیام<textarea name="text" rows="7" required maxlength="3500"></textarea></label>
           <label>زمان ارسال<select id="broadcast-when"><option value="now">ارسال اکنون</option><option value="later">زمان‌بندی</option></select></label>
           <div id="broadcast-schedule" class="form-grid broadcast-fields" hidden>
             <div><label for="broadcast-date">تاریخ شمسی</label><div class="jalali-input-row"><input id="broadcast-date" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="broadcast-date-open" class="button secondary" type="button">انتخاب تاریخ</button></div></div>
             <div><label for="broadcast-time">ساعت تهران</label><div class="jalali-input-row"><input id="broadcast-time" dir="ltr" readonly aria-haspopup="dialog" aria-controls="time-dialog"><button id="broadcast-time-open" class="button secondary" type="button">انتخاب ساعت</button></div></div>
-            <small class="full">فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.</small>
+            <small id="broadcast-schedule-note" class="full">فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.</small>
           </div>
           <label class="check"><input name="confirm" type="checkbox" required>متن، گیرنده‌ها و زمان ارسال را بررسی کردم</label>
           <div class="form-actions"><button id="broadcast-submit" class="button" type="submit">ثبت در صف ارسال</button></div>

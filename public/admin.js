@@ -3,7 +3,7 @@ import { formatEventSchedule, formatJalaliDate, jalaliFirstWeekday, jalaliMonthL
 /* Admin credentials live only in an HttpOnly server session; no persistent browser tokens. */
 const $ = (id) => document.getElementById(id);
 const state = { me: null, view: 'overview', events: [], audienceEvents: [], places: [], camera: null, timer: null, loading: 0, pages: { orders: 0, tickets: 0, users: 0, support: 0, broadcast: 0, abuseBlocks: 0 } };
-const broadcast = { eventKeys: new Set(), userId: null, preview: null, request: null };
+const broadcast = { eventKeys: new Set(), users: new Map(), preview: null, request: null };
 const titles = { overview: 'نمای کلی', events: 'رویدادها', places: 'مکان‌ها', orders: 'بررسی پرداخت‌ها', support: 'تیکت‌های پشتیبانی', tickets: 'بلیت‌ها', checkin: 'ثبت ورود', users: 'شرکت‌کنندگان', broadcast: 'پیام‌رسانی', admins: 'مدیران', settings: 'داده‌ها و پشتیبان' };
 const supportStatuses = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ کاربر', closed: 'بسته' };
 const statusNames = { pending: 'در انتظار بررسی', pending_payment: 'در انتظار پرداخت', reserved: 'رزروشده', confirmed: 'تأییدشده', completed: 'تکمیل‌شده', paid: 'پرداخت‌شده', approved: 'تأییدشده', rejected: 'ردشده', cancelled: 'لغوشده', expired: 'منقضی‌شده', attended: 'واردشده', issued: 'صادرشده', valid: 'معتبر', active: 'فعال' };
@@ -687,13 +687,15 @@ async function showTelegramAbuseBlocks() {
 function broadcastAudience() {
   const mode = $('broadcast-mode').value;
   if (mode === 'all') return { mode };
-  if (mode === 'user' && broadcast.userId) return { mode, user_id: broadcast.userId };
+  if (mode === 'users' && broadcast.users.size) return { mode, user_ids: [...broadcast.users.keys()].sort((a, b) => a - b) };
   if (['events', 'exclude'].includes(mode) && broadcast.eventKeys.size) return { mode, event_keys: [...broadcast.eventKeys].sort() };
   return null;
 }
 function invalidateBroadcastPreview() {
   broadcast.preview = null;
   $('broadcast-audience-result').textContent = '';
+  $('broadcast-preview-users').replaceChildren();
+  $('broadcast-preview-users').hidden = true;
   $('broadcast-form').elements.confirm.checked = false;
 }
 function renderBroadcastEvents() {
@@ -725,11 +727,36 @@ function showBroadcastFields() {
   const mode = $('broadcast-mode').value;
   const later = $('broadcast-when').value === 'later';
   $('broadcast-event-fields').hidden = !['events', 'exclude'].includes(mode);
-  $('broadcast-user-fields').hidden = mode !== 'user';
+  $('broadcast-user-fields').hidden = mode !== 'users';
   $('broadcast-schedule').hidden = !later;
+  $('broadcast-schedule-note').textContent = mode === 'users' ? 'ارسال برای همین فهرست انتخابی زمان‌بندی می‌شود.'
+    : 'فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.';
   $('broadcast-submit').textContent = later ? 'ثبت زمان‌بندی' : 'ثبت در صف ارسال';
 }
-async function findBroadcastUser() {
+function broadcastUserLabel(user) {
+  return `${person(user)}${user.username ? ` · @${user.username}` : ''} · ${user.id}`;
+}
+function renderBroadcastSelectedUsers() {
+  const count = $('broadcast-selected-count');
+  const list = $('broadcast-selected-users');
+  count.hidden = list.hidden = broadcast.users.size === 0;
+  count.textContent = `${number(broadcast.users.size)} کاربر انتخاب شده`;
+  list.replaceChildren(...[...broadcast.users.values()].map(user => {
+    const item = el('li');
+    const remove = button('حذف', () => {
+      broadcast.users.delete(user.id);
+      const checkbox = $('broadcast-users').querySelector(`input[value="${user.id}"]`);
+      if (checkbox) checkbox.checked = false;
+      renderBroadcastSelectedUsers();
+      invalidateBroadcastPreview();
+      (list.querySelector('button') || $('broadcast-user-search')).focus();
+    });
+    remove.setAttribute('aria-label', `حذف ${broadcastUserLabel(user)} از گیرنده‌ها`);
+    item.append(el('span', broadcastUserLabel(user)), remove);
+    return item;
+  }));
+}
+async function findBroadcastUsers() {
   const search = latinNumber($('broadcast-user-search').value.trim());
   if (!/^\d+$/.test(search) && search.replace(/^@/, '').length < 2) throw new Error('حداقل دو نویسه برای جستجو وارد کنید');
   const rows = await api(query('/api/broadcast/users', { search }));
@@ -738,10 +765,19 @@ async function findBroadcastUser() {
   list.replaceChildren(...rows.map(user => {
     const label = el('label', null, 'check');
     const input = el('input');
-    input.type = 'radio'; input.name = 'broadcast_recipient'; input.value = user.id;
-    input.checked = broadcast.userId === user.id;
-    input.addEventListener('change', () => { broadcast.userId = user.id; invalidateBroadcastPreview(); });
-    label.append(input, el('span', `${person(user)}${user.username ? ` · @${user.username}` : ''} · ${user.id}`));
+    input.type = 'checkbox'; input.value = user.id;
+    input.checked = broadcast.users.has(user.id);
+    input.addEventListener('change', () => {
+      if (input.checked && broadcast.users.size >= 1000) {
+        input.checked = false;
+        return toast('حداکثر ۱۰۰۰ کاربر را می‌توان انتخاب کرد');
+      }
+      if (input.checked) broadcast.users.set(user.id, user);
+      else broadcast.users.delete(user.id);
+      renderBroadcastSelectedUsers();
+      invalidateBroadcastPreview();
+    });
+    label.append(input, el('span', broadcastUserLabel(user)));
     return label;
   }));
   if (!rows.length) list.append(el('span', 'کاربر ثبت‌نام‌شده‌ای پیدا نشد', 'muted'));
@@ -753,7 +789,11 @@ async function previewBroadcast() {
   const preview = await api('/api/broadcast/preview', { method: 'POST', body: { audience } });
   if (key !== JSON.stringify(broadcastAudience())) return;
   broadcast.preview = { ...preview, key };
-  $('broadcast-audience-result').textContent = `${number(preview.count)} گیرنده · ${preview.label}`;
+  $('broadcast-audience-result').textContent = preview.recipients ? `${number(preview.count)} گیرنده در فهرست ارسال`
+    : `${number(preview.count)} گیرنده · ${preview.label}`;
+  const previewList = $('broadcast-preview-users');
+  previewList.replaceChildren(...(preview.recipients || []).map(user => el('li', broadcastUserLabel(user))));
+  previewList.hidden = !preview.recipients?.length;
 }
 function broadcastStatus(row) {
   if (row.cancelled_at) return el('span', 'لغوشده', 'badge error');
@@ -1081,16 +1121,14 @@ $('broadcast-mode').addEventListener('change', () => { showBroadcastFields(); in
 $('broadcast-when').addEventListener('change', showBroadcastFields);
 $('broadcast-event-search').addEventListener('input', renderBroadcastEvents);
 $('broadcast-user-search').addEventListener('input', () => {
-  broadcast.userId = null;
   $('broadcast-users').replaceChildren();
-  invalidateBroadcastPreview();
 });
 $('broadcast-user-search').addEventListener('keydown', (event) => {
   if (event.key !== 'Enter') return;
   event.preventDefault();
-  action($('broadcast-find-user'), findBroadcastUser);
+  action($('broadcast-find-user'), findBroadcastUsers);
 });
-$('broadcast-find-user').addEventListener('click', () => action($('broadcast-find-user'), findBroadcastUser));
+$('broadcast-find-user').addEventListener('click', () => action($('broadcast-find-user'), findBroadcastUsers));
 $('broadcast-preview').addEventListener('click', () => action($('broadcast-preview'), previewBroadcast));
 $('broadcast-refresh').addEventListener('click', () => action($('broadcast-refresh'), showBroadcastHistory));
 $('broadcast-form').addEventListener('change', (event) => {
@@ -1124,9 +1162,10 @@ $('broadcast-form').addEventListener('submit', (event) => {
     finally { form.inert = false; }
     form.reset();
     broadcast.request = null;
-    broadcast.userId = null;
+    broadcast.users.clear();
     broadcast.eventKeys.clear();
     $('broadcast-users').replaceChildren();
+    renderBroadcastSelectedUsers();
     invalidateBroadcastPreview();
     renderBroadcastEvents();
     showBroadcastFields();
