@@ -951,6 +951,44 @@ test('direct broadcasts require admin access, use registered users, respect sche
   assert.equal(delivered.sent, 1);
 });
 
+test('selected user broadcasts preview exact accounts, deduplicate retries and deliver only to the selection', async t => {
+  const { db, env, store, request } = fixture();
+  t.after(() => db.close());
+  const phone = '09123456789';
+  await store.upsertUser({ id: 1, full_name: 'فرشته محمدی', username: 'test_one', phone });
+  await store.upsertUser({ id: 2, full_name: 'فرشته محمدی', username: 'test_two', phone });
+  await store.upsertUser({ id: 3, full_name: 'امین رضایی', username: 'test_three', phone });
+  await store.upsertUser({ id: 4, full_name: 'کاربر تکمیل‌نشده' });
+  await store.setAdmin(7, 'checkin');
+  const auth = await cookie(db, 99);
+  const checkin = await cookie(db, 7);
+  const post = (path, body, Cookie = auth) => request('/api/broadcast' + path,
+    { method: 'POST', headers: { Cookie, Origin: env.PUBLIC_URL }, body: JSON.stringify(body) });
+  const search = await request('/api/broadcast/users?search=' + encodeURIComponent('فرشته'), { headers: { Cookie: auth } });
+  assert.deepEqual((await search.json()).map(user => user.id), [1, 2]);
+  const audience = { mode: 'users', user_ids: [3, 2, 2] };
+  assert.equal((await post('/preview', { audience }, checkin)).status, 403);
+  const preview = await (await post('/preview', { audience })).json();
+  assert.equal(preview.count, 2);
+  assert.deepEqual(preview.recipients.map(user => [user.id, user.username]), [[2, 'test_two'], [3, 'test_three']]);
+  assert.equal((await post('/preview', { audience: { mode: 'users', user_ids: [4, 2] } })).status, 409);
+
+  const campaign = { request_id: crypto.randomUUID(), audience, text: 'Selected accounts' };
+  assert.equal((await post('', campaign)).status, 202);
+  assert.equal((await post('', { ...campaign, audience: { mode: 'users', user_ids: [2, 3] } })).status, 202);
+  assert.equal((await post('', { ...campaign, audience: { mode: 'users', user_ids: [1, 3] } })).status, 409);
+  const one = { request_id: crypto.randomUUID(), audience: { mode: 'users', user_ids: [2] }, text: 'One account' };
+  assert.equal((await post('', one)).status, 202);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  await processOutbox(env, 8, 'bulk');
+  assert.deepEqual(fetch.mock.calls.map(call => JSON.parse(call.arguments[1].body).chat_id).sort(), [2, 3]);
+  await processOutbox(env, 8, 'interactive');
+  assert.deepEqual(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body), { chat_id: 2, text: one.text });
+  const history = await store.listBroadcasts();
+  assert.equal(history.find(row => row.id === campaign.request_id).sent, 2);
+  assert.equal(history.find(row => row.id === one.request_id).sent, 1);
+});
+
 test('bulk campaign cancellation stops remaining pages and failures with uncertain delivery do not retry', async t => {
   const { db, env, store } = fixture();
   t.after(() => db.close());

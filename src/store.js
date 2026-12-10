@@ -3,6 +3,8 @@ import { configuredStudentNumberLength, normalizeDigits, resolveEventPricing } f
 export const SUPPORT_CONTACT = 'به اکانت پشتیبانی انجمن رباتیک دانشگاه فردوسی مشهد @FUMrs_admin پیام بدهید.';
 export const SUPPORT_STATUSES = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ شما', closed: 'بسته' };
 const USER_FULL_NAME = "COALESCE(NULLIF(u.full_name,''),trim(u.first_name || ' ' || u.last_name))";
+const BROADCAST_USER_FIELDS = `u.id,u.username,${USER_FULL_NAME} AS full_name`;
+const BROADCAST_ACTIVE_USER = "u.is_deleted=0 AND u.phone<>''";
 const SUPPORT_TICKET = `SELECT s.*, o.user_id, o.status AS order_status, o.quantity, o.unit_price,o.team_registration,
   e.name AS event_name, u.first_name, u.last_name, ${USER_FULL_NAME} AS full_name
   FROM support_tickets s JOIN orders o ON o.id=s.order_id JOIN events e ON e.id=o.event_id
@@ -221,7 +223,7 @@ export class Store {
   }
   async findBroadcastUsers(input) {
     const search = input.trim().replace(/^@/, '').slice(0, 100);
-    const columns = `SELECT u.id,u.username,${USER_FULL_NAME} AS full_name FROM users u WHERE u.is_deleted=0 AND u.phone<>''`;
+    const columns = `SELECT ${BROADCAST_USER_FIELDS} FROM users u WHERE ${BROADCAST_ACTIVE_USER}`;
     if (/^\d+$/.test(search)) {
       const id = Number(search);
       return Number.isSafeInteger(id) ? this.all(`${columns} AND u.id=?`, id) : [];
@@ -232,11 +234,30 @@ export class Store {
   }
   async broadcastAudience(input) {
     if (input?.mode === 'all') return { selector: { mode: 'all' }, label: 'همه کاربران ثبت‌نام‌شده' };
-    if (input?.mode === 'user') {
-      const id = int(input.user_id, 'شناسه کاربر');
-      const user = await this.one("SELECT id,first_name,last_name,full_name FROM users WHERE id=? AND is_deleted=0 AND phone<>''", id);
-      if (!user) throw domainError('INVALID_INPUT', 'حساب ثبت‌نام‌شده پیدا نشد');
-      return { selector: { mode: 'user', user_id: id }, label: `${displayName(user) || 'کاربر'} (${id})` };
+    if (['user', 'users'].includes(input?.mode)) {
+      const requested = input.mode === 'user' ? [int(input.user_id, 'شناسه کاربر')] : input.user_ids;
+      if (!Array.isArray(requested) || !requested.length || requested.length > 1000)
+        throw domainError('INVALID_INPUT', 'بین ۱ تا ۱۰۰۰ کاربر را انتخاب کنید');
+      if (requested.some(id => !Number.isSafeInteger(id) || id < 1))
+        throw domainError('INVALID_INPUT', 'شناسهٔ یک یا چند کاربر معتبر نیست');
+      const ids = [...new Set(requested)].sort((a, b) => a - b);
+      const recipients = await this.all(`SELECT ${BROADCAST_USER_FIELDS} FROM users u WHERE ${BROADCAST_ACTIVE_USER}
+        AND u.id IN (SELECT value FROM json_each(?)) ORDER BY u.id`, JSON.stringify(ids));
+      if (recipients.length !== ids.length) {
+        const found = new Set(recipients.map(user => user.id));
+        const missing = ids.filter(id => !found.has(id));
+        const excerpt = missing.slice(0, 5).join('، ') + (missing.length > 5 ? '، …' : '');
+        throw domainError('INVALID_INPUT', `کاربران با شناسه‌های ${excerpt} در دسترس نیستند. آن‌ها را از انتخاب‌ها بردارید.`);
+      }
+      if (recipients.length === 1) {
+        const [user] = recipients;
+        return { selector: { mode: 'user', user_id: user.id }, label: `${user.full_name || 'کاربر'} (${user.id})`, recipients };
+      }
+      return {
+        selector: { mode: 'users', user_ids: ids },
+        label: `${new Intl.NumberFormat('fa-IR').format(ids.length)} کاربر انتخابی`,
+        recipients,
+      };
     }
     if (!['events', 'exclude'].includes(input?.mode) || !Array.isArray(input.event_keys) || input.event_keys.length > 200) {
       throw domainError('INVALID_INPUT', 'دریافت‌کنندگان را مشخص کنید');
@@ -255,11 +276,14 @@ export class Store {
     return { selector: { mode: input.mode, event_keys: keys }, label: input.mode === 'exclude' ? `همه به‌جز ${names}` : names };
   }
   async broadcastRecipients(selector, cursor = null, limit = 20) {
-    let where = "u.is_deleted=0 AND u.phone<>''";
+    let where = BROADCAST_ACTIVE_USER;
     const values = [];
     if (selector.mode === 'user') {
       where += ' AND u.id=?';
       values.push(selector.user_id);
+    } else if (selector.mode === 'users') {
+      where += ' AND u.id IN (SELECT value FROM json_each(?))';
+      values.push(JSON.stringify(selector.user_ids));
     } else if (selector.mode === 'events' || selector.mode === 'exclude') {
       const events = selector.event_keys.map(audienceKey);
       const ids = kind => JSON.stringify(events.filter(event => event.kind === kind).map(event => event.id));

@@ -284,14 +284,16 @@ async function api(request, env, store, url) {
   if (path === '/api/broadcast' && method === 'GET') return json(await store.listBroadcasts(pagination(url)));
   if (path === '/api/broadcast/users' && method === 'GET') return json(await store.findBroadcastUsers(url.searchParams.get('search') || ''));
   if (path === '/api/broadcast/preview' && method === 'POST') {
-    const data = await body(request, 16384);
+    const data = await body(request, 32768);
     const audience = await store.broadcastAudience(data?.audience);
-    return json({ count: await store.broadcastRecipients(audience.selector), label: audience.label });
+    const { recipients, label } = audience;
+    return json(recipients ? { count: recipients.length, label, recipients }
+      : { count: await store.broadcastRecipients(audience.selector), label });
   }
   const cancelBroadcast = /^\/api\/broadcast\/([a-f0-9-]{36})\/cancel$/.exec(path);
   if (cancelBroadcast && method === 'POST') return json(await store.cancelBroadcast(cancelBroadcast[1], session.user_id));
   if (path === '/api/broadcast' && method === 'POST') {
-    const data = await body(request, 32768); if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 3500) fail('متن پیام باید بین یک تا ۳۵۰۰ نویسه باشد');
+    const data = await body(request, 49152); if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 3500) fail('متن پیام باید بین یک تا ۳۵۰۰ نویسه باشد');
     if (Object.hasOwn(data, 'audience')) {
       const { request_id: id, scheduled_at: scheduledAt = null } = data;
       if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) fail('شناسهٔ ارسال معتبر نیست');

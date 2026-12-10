@@ -265,6 +265,22 @@ select{
 }
 .broadcast-options:not(:empty) { margin-top: 10px; }
 #broadcast-event-count { margin: 8px 0 0; }
+#broadcast-selected-count { margin: 12px 0 0; }
+.broadcast-user-list {
+  max-height: 180px;
+  overflow: auto;
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
+}
+.broadcast-user-list li {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
 #broadcast-result { margin: 14px 0 0; }
 #broadcast-result:empty { display: none; }
 .broadcast-audience-result, .broadcast-history-audience { overflow-wrap: anywhere; }
