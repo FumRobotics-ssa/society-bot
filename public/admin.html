@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="fa" dir="rtl" class="admin-page">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -15,117 +15,204 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/finance.css">
   <script type="module" src="/admin.js"></script>
-  <script src="/grid.js" defer></script>
 </head>
 <body>
-  <a class="skip" href="#content">رفتن به محتوا</a>
-  <section id="login" class="login-shell" aria-labelledby="login-title">
+  <a id="skip-link" class="skip" href="#login">رفتن به محتوا</a>
+  <section id="login" class="login-shell" aria-labelledby="login-title" tabindex="-1">
     <div class="login-card">
-      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی مشهد" width="100" height="100">
+      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی مشهد" width="96" height="96">
       <span class="eyebrow">انجمن رباتیک / میز مدیریت</span>
-      <h1 id="login-title">رویداد خوب<br>از اینجا شروع می‌شود</h1>
+      <h1 id="login-title">ورود به پنل مدیریت</h1>
+      <p class="muted">در گفت‌وگوی خصوصی با ربات، فرمان <code dir="ltr">/admin</code> را بفرستید و لینک یک‌بارمصرف را باز کنید.</p>
       <p id="login-message" role="status">در حال بررسی ورود شما</p>
-      <p class="muted">برای دریافت لینک ورود، فرمان <bdi>/admin</bdi> را در گفتگوی خصوصی با ربات بفرستید و لینک یک‌بارمصرف را باز کنید</p>
-      <button id="retry-session" class="button">بررسی دوباره ورود</button>
+      <button id="retry-session" class="button secondary" type="button">بررسی دوبارهٔ ورود</button>
       <small>ورود فقط برای مدیران ثبت‌شده در ربات امکان‌پذیر است</small>
     </div>
     <div class="login-art" aria-hidden="true"><div class="ticket-art">انجمن رباتیک<span>دانشگاه فردوسی مشهد</span><i>مدیریت رویدادها و بلیت‌ها</i></div></div>
   </section>
   <div id="app" class="app" hidden>
-    <aside class="sidebar">
-      <a href="/admin" class="brand" aria-label="انجمن علمی رباتیک دانشگاه فردوسی مشهد صفحه مدیریت"><picture class="sidebar-logo-wrap"><source media="(max-width: 700px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="72" height="72"></picture><span class="brand-title">انجمن رباتیک</span><span>دانشگاه فردوسی مشهد</span></a>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <a href="/admin" class="brand" aria-label="انجمن علمی رباتیک دانشگاه فردوسی مشهد صفحه مدیریت">
+          <picture class="sidebar-logo-wrap"><source media="(max-width: 900px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="64" height="64"></picture>
+          <span class="brand-copy">
+            <span class="brand-title">انجمن رباتیک</span>
+            <span class="brand-sub">دانشگاه فردوسی مشهد</span>
+            <span id="mobile-nav-current" class="mobile-nav-current">نمای کلی</span>
+          </span>
+        </a>
+        <button id="mobile-nav-toggle" class="button secondary small mobile-nav-toggle" type="button" aria-controls="nav" aria-expanded="false">بخش‌های پنل</button>
+      </div>
       <nav aria-label="بخش‌های مدیریت" id="nav">
-        <button data-view="overview" class="nav-button"><i class="fa fa-tachometer" aria-hidden="true"></i><span>نمای کلی</span></button>
-        <button data-view="events" class="nav-button"><i class="fa fa-calendar" aria-hidden="true"></i><span>رویدادها</span></button>
-        <button data-view="places" class="nav-button"><i class="fa fa-map-marker" aria-hidden="true"></i><span>مکان‌ها</span></button>
-        <button data-view="orders" class="nav-button"><i class="fa fa-credit-card" aria-hidden="true"></i><span>بررسی پرداخت‌ها</span></button>
-        <button data-view="finance" class="nav-button finance-only" hidden><i class="fa fa-bar-chart" aria-hidden="true"></i><span>امور مالی</span></button>
-        <button data-view="support" class="nav-button"><i class="fa fa-comments" aria-hidden="true"></i><span>تیکت‌های پشتیبانی</span></button>
-        <button data-view="tickets" class="nav-button"><i class="fa fa-ticket" aria-hidden="true"></i><span>بلیت‌ها</span></button>
-        <button data-view="checkin" class="nav-button"><i class="fa fa-check-circle" aria-hidden="true"></i><span>ثبت ورود</span></button>
-        <button data-view="users" class="nav-button"><i class="fa fa-users" aria-hidden="true"></i><span>شرکت‌کنندگان</span></button>
-        <button data-view="broadcast" class="nav-button"><i class="fa fa-bullhorn" aria-hidden="true"></i><span>پیام‌رسانی</span></button>
-        <button data-view="admins" class="nav-button owner-only"><i class="fa fa-user-secret" aria-hidden="true"></i><span>مدیران</span></button>
-        <button data-view="settings" class="nav-button"><i class="fa fa-database" aria-hidden="true"></i><span>داده‌ها و پشتیبان</span></button>
+        <button data-view="overview" class="nav-button" type="button"><i class="fa fa-tachometer" aria-hidden="true"></i><span>نمای کلی</span></button>
+        <button data-view="events" class="nav-button" type="button"><i class="fa fa-calendar" aria-hidden="true"></i><span>رویدادها</span></button>
+        <button data-view="places" class="nav-button" type="button"><i class="fa fa-map-marker" aria-hidden="true"></i><span>مکان‌ها</span></button>
+        <button data-view="orders" class="nav-button" type="button"><i class="fa fa-credit-card" aria-hidden="true"></i><span>بررسی پرداخت‌ها</span></button>
+        <button data-view="finance" class="nav-button finance-only" type="button" hidden><i class="fa fa-bar-chart" aria-hidden="true"></i><span>امور مالی</span></button>
+        <button data-view="support" class="nav-button" type="button"><i class="fa fa-comments" aria-hidden="true"></i><span>تیکت‌های پشتیبانی</span></button>
+        <button data-view="tickets" class="nav-button" type="button"><i class="fa fa-ticket" aria-hidden="true"></i><span>بلیت‌ها</span></button>
+        <button data-view="checkin" class="nav-button" type="button"><i class="fa fa-check-circle" aria-hidden="true"></i><span>ثبت ورود</span></button>
+        <button data-view="users" class="nav-button" type="button"><i class="fa fa-users" aria-hidden="true"></i><span>شرکت‌کنندگان</span></button>
+        <button data-view="broadcast" class="nav-button" type="button"><i class="fa fa-bullhorn" aria-hidden="true"></i><span>پیام‌رسانی</span></button>
+        <button data-view="admins" class="nav-button owner-only" type="button"><i class="fa fa-user-secret" aria-hidden="true"></i><span>مدیران</span></button>
+        <button data-view="settings" class="nav-button" type="button"><i class="fa fa-database" aria-hidden="true"></i><span>داده‌ها و پشتیبان</span></button>
       </nav>
-      <div class="sidebar-footer"><span id="identity"></span><button id="logout" class="text-button">خروج از حساب</button></div>
+      <div class="sidebar-footer"><span id="identity"></span><button id="logout" class="text-button" type="button">خروج از حساب</button></div>
     </aside>
     <main id="content" tabindex="-1">
-      <header class="page-header"><div><p class="eyebrow">میز مدیریت انجمن رباتیک</p><h1 id="page-title">نمای کلی</h1></div><button id="refresh" class="button secondary">به‌روزرسانی</button></header>
-      <div id="page-error" class="notice error" role="alert" hidden></div>
-      <div id="loading" class="loading" role="status" hidden>در حال دریافت اطلاعات</div>
+      <header class="page-header"><div><p class="eyebrow">میز مدیریت انجمن رباتیک</p><h1 id="page-title" tabindex="-1">نمای کلی</h1></div><button id="refresh" class="button secondary" type="button">به‌روزرسانی</button></header>
+      <div id="page-error" class="notice error page-error-row" role="alert" hidden><span id="page-error-text"></span><button id="page-error-retry" class="button secondary small" type="button">تلاش دوباره</button></div>
+      <div id="loading" class="loading" role="status" hidden>در حال دریافت اطلاعات…</div>
+
       <section id="view-overview" data-panel="overview">
-        <div class="welcome"><div><p class="eyebrow">از برنامه‌ریزی تا لحظه ورود</p><h2>همه چیز برای رویداد بعدی</h2><p>رویدادها، رزروها و ورود شرکت‌کنندگان را از یک جا دنبال کنید</p></div><img class="association-logo welcome-logo" src="/logo.png" alt="" width="110" height="110"></div>
         <div id="stats" class="stats"></div>
-        <div class="section-heading"><h2>رویدادهای شما</h2><button class="text-button" data-go="events">مدیریت رویدادها ←</button></div>
+        <div class="section-heading"><h2>رویدادهای شما</h2><button type="button" class="text-button" data-go="events">مدیریت رویدادها</button></div>
         <div id="overview-events" class="event-grid"></div>
       </section>
+
       <section id="view-events" data-panel="events" hidden>
-        <div class="toolbar"><p>ساخت و مدیریت ظرفیت و فروش رویدادها</p><button id="new-event" class="button">رویداد جدید +</button></div>
-        <form id="event-form" class="panel form-panel" hidden>
+        <div class="toolbar"><p>ساخت و مدیریت ظرفیت و فروش رویدادها</p><button id="new-event" class="button" type="button">رویداد جدید +</button></div>
+        <form id="event-form" class="panel form-panel" hidden novalidate>
           <div class="section-heading"><h2 id="event-form-title">رویداد جدید</h2><button type="button" id="cancel-event" class="text-button">بستن</button></div>
           <input name="id" type="hidden">
-          <div class="form-grid">
-            <label>نام رویداد<input name="name" required maxlength="200"></label>
-            <label>مکان<select name="place_id" id="event-place"><option value="">انتخاب مکان</option></select></label>
-            <div class="jalali-field"><label for="event-jalali-date">تاریخ شروع</label><div class="jalali-input-row"><input id="event-jalali-date" name="starts_at_jalali" type="text" dir="ltr" readonly placeholder="تاریخ شمسی را انتخاب کنید" aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="jalali-open" class="button secondary" type="button">تقویم شمسی</button></div><small>تاریخ به هجری شمسی نمایش داده می‌شود</small></div>
-            <div class="jalali-field"><label for="event-start-time">ساعت شروع</label><div class="jalali-input-row"><input id="event-start-time" name="starts_at_time" type="text" dir="ltr" inputmode="none" readonly required data-picker-label="ساعت شروع" placeholder="ساعت را انتخاب کنید" aria-haspopup="dialog" aria-controls="time-dialog"><button id="time-open" class="button secondary" type="button">انتخاب ساعت</button></div></div>
-            <div class="jalali-field"><label for="event-end-date">تاریخ پایان (اختیاری)</label><div class="jalali-input-row"><input id="event-end-date" name="ends_at_jalali" type="text" dir="ltr" readonly placeholder="همان تاریخ شروع" aria-describedby="end-date-help" aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="end-date-open" class="button secondary" type="button">تقویم شمسی</button></div><small id="end-date-help">برای پایان در روز دیگری، تاریخ را انتخاب کنید</small></div>
-            <div class="jalali-field"><label for="event-end-time">ساعت پایان (اختیاری)</label><div class="jalali-input-row"><input id="event-end-time" name="ends_at_time" type="text" dir="ltr" inputmode="none" readonly data-picker-label="ساعت پایان" placeholder="ساعت را انتخاب کنید" aria-haspopup="dialog" aria-controls="time-dialog"><button id="end-time-open" class="button secondary" type="button">انتخاب ساعت</button></div><button id="event-end-clear" type="button" class="text-button">پاک کردن زمان پایان</button></div>
-            <label>ظرفیت<input name="capacity" type="number" min="1" max="100000" required></label>
-            <label id="event-person-limit">حداکثر بلیت هر نفر<input name="max_per_user" type="number" min="1" max="100" value="1" required></label>
-            <label class="check full"><input id="team-registration" name="team_registration" type="checkbox" aria-controls="team-event-settings">ثبت‌نام تیمی با مستندات PDF</label>
-            <div class="full" id="team-event-settings" hidden>
-              <label>حداقل تعداد اعضا با سرپرست<select name="team_min_members"><option value="1">۱ نفر</option><option value="2">۲ نفر</option><option value="3">۳ نفر</option></select></label>
-              <small>سقف هر تیم ۳ نفر است. ظرفیت بر اساس نفر و هزینه برای کل تیم است. ویرایش اعضا تا پایان ثبت‌نام یا شروع رویداد، هرکدام زودتر باشد، باز است.</small>
-            </div>
-            <label>سقف رزروهای تأییدنشده<input name="pending_booking_limit" type="number" min="1" max="100000" placeholder="خودکار"><small>برای رویداد پولی. خالی بماند، سقف متناسب با ظرفیت تعیین می‌شود.</small></label>
-            <div class="jalali-field"><label for="registration-date">تاریخ پایان ثبت‌نام (اختیاری)</label><div class="jalali-input-row"><input id="registration-date" type="text" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="registration-date-open" class="button secondary" type="button">تقویم شمسی</button></div></div>
-            <div class="jalali-field"><label for="registration-time">ساعت پایان ثبت‌نام</label><div class="jalali-input-row"><input id="registration-time" type="text" dir="ltr" readonly placeholder="۲۳:۵۹" aria-haspopup="dialog" aria-controls="time-dialog"><button id="registration-time-open" class="button secondary" type="button">انتخاب ساعت</button></div><button id="registration-clear" class="text-button" type="button">پاک کردن مهلت ثبت‌نام</button></div>
-            <label class="full">مدل قیمت‌گذاری<select name="pricing_mode" id="event-pricing-mode"><option value="fixed">قیمت یکسان برای همه</option><option value="differentiated">قیمت متفاوت برای دانشجوی فردوسی و عموم</option></select></label>
-            <div id="fixed-price-fields" class="event-price-options full"><label><span id="event-price-label">قیمت هر بلیت به تومان</span><input name="price" type="number" min="0" step="1" value="0" required></label></div>
-            <div id="differentiated-price-fields" class="event-price-options full" hidden><label>قیمت هر بلیت برای عموم<input name="public_price" type="number" min="0" step="1" value="0" required></label><label>قیمت هر بلیت برای دانشجوی فردوسی<input name="fum_student_price" type="number" min="0" step="1" value="0" required></label><small class="full">وضعیت دانشجویی از اطلاعات خوداظهاری حساب خوانده می‌شود؛ صحت آن از دانشگاه استعلام نمی‌شود. صفر برای هر تعرفه مجاز است.</small></div>
-            <div class="event-checkboxes full">
-              <label class="check" id="is-paid-label"><input name="is_paid" type="checkbox">رویداد دارای هزینه است</label>
-              <label class="check"><input name="active" type="checkbox" checked>رویداد فعال و رزرو باز باشد</label>
-            </div>
-            <div class="event-poster-field full">
-              <label for="event-poster-file">پوستر رویداد</label>
-              <input type="hidden" name="poster_url" id="event-poster-url">
-              <div class="poster-input-row">
-                <input type="file" id="event-poster-file" accept="image/png,image/jpeg,image/webp">
-                <input type="url" id="event-poster-url-input" dir="ltr" placeholder="یا لینک تصویر (https://...) را وارد کنید">
+          <div id="event-form-error" class="notice error" role="alert" hidden></div>
+          <div class="event-form-sections">
+            <fieldset class="form-fieldset">
+              <legend>اطلاعات رویداد</legend>
+              <div class="form-grid">
+                <label class="full">نام رویداد<input name="name" required maxlength="200"></label>
+                <label class="full">توضیحات<textarea name="description" rows="3" maxlength="3000"></textarea></label>
               </div>
-              <div id="poster-preview-wrap" class="poster-preview-wrap" hidden>
-                <img id="event-poster-preview" class="event-poster-preview" alt="پیش‌نمایش پوستر">
-                <button type="button" id="event-poster-remove" class="button secondary small">حذف پوستر</button>
+            </fieldset>
+
+            <fieldset class="form-fieldset">
+              <legend>زمان و مکان</legend>
+              <div class="form-grid">
+                <label class="full">مکان<select name="place_id" id="event-place"><option value="">انتخاب مکان</option></select></label>
+                <div class="jalali-field">
+                  <label for="event-jalali-date">تاریخ شروع</label>
+                  <div class="jalali-input-row">
+                    <input id="event-jalali-date" name="starts_at_jalali" type="text" dir="ltr" readonly tabindex="-1" placeholder="تاریخ شمسی را انتخاب کنید" aria-haspopup="dialog" aria-controls="jalali-dialog">
+                    <button id="jalali-open" class="button secondary small" type="button">تقویم شمسی</button>
+                  </div>
+                  <small>تاریخ به هجری شمسی نمایش داده می‌شود</small>
+                </div>
+                <div class="jalali-field">
+                  <label for="event-start-time">ساعت شروع</label>
+                  <div class="jalali-input-row">
+                    <input id="event-start-time" name="starts_at_time" type="text" dir="ltr" inputmode="none" readonly tabindex="-1" required data-picker-label="ساعت شروع" placeholder="ساعت را انتخاب کنید" aria-haspopup="dialog" aria-controls="time-dialog">
+                    <button id="time-open" class="button secondary small" type="button">انتخاب ساعت</button>
+                  </div>
+                </div>
+                <div class="jalali-field">
+                  <label for="event-end-date">تاریخ پایان (اختیاری)</label>
+                  <div class="jalali-input-row">
+                    <input id="event-end-date" name="ends_at_jalali" type="text" dir="ltr" readonly tabindex="-1" placeholder="همان تاریخ شروع" aria-describedby="end-date-help" aria-haspopup="dialog" aria-controls="jalali-dialog">
+                    <button id="end-date-open" class="button secondary small" type="button">تقویم شمسی</button>
+                  </div>
+                  <small id="end-date-help">برای پایان در روز دیگری، تاریخ را انتخاب کنید</small>
+                </div>
+                <div class="jalali-field">
+                  <label for="event-end-time">ساعت پایان (اختیاری)</label>
+                  <div class="jalali-input-row">
+                    <input id="event-end-time" name="ends_at_time" type="text" dir="ltr" inputmode="none" readonly tabindex="-1" data-picker-label="ساعت پایان" placeholder="ساعت را انتخاب کنید" aria-haspopup="dialog" aria-controls="time-dialog">
+                    <button id="end-time-open" class="button secondary small" type="button">انتخاب ساعت</button>
+                  </div>
+                  <button id="event-end-clear" type="button" class="text-button">پاک کردن زمان پایان</button>
+                </div>
+                <div class="jalali-field">
+                  <label for="registration-date">تاریخ پایان ثبت‌نام (اختیاری)</label>
+                  <div class="jalali-input-row">
+                    <input id="registration-date" type="text" dir="ltr" readonly tabindex="-1" aria-haspopup="dialog" aria-controls="jalali-dialog">
+                    <button id="registration-date-open" class="button secondary small" type="button">تقویم شمسی</button>
+                  </div>
+                </div>
+                <div class="jalali-field">
+                  <label for="registration-time">ساعت پایان ثبت‌نام</label>
+                  <div class="jalali-input-row">
+                    <input id="registration-time" type="text" dir="ltr" readonly tabindex="-1" placeholder="۲۳:۵۹" aria-haspopup="dialog" aria-controls="time-dialog">
+                    <button id="registration-time-open" class="button secondary small" type="button">انتخاب ساعت</button>
+                  </div>
+                  <button id="registration-clear" class="text-button" type="button">پاک کردن مهلت ثبت‌نام</button>
+                </div>
+                <p id="event-schedule-error" class="field-error full" hidden></p>
               </div>
-              <small>تصویر پوستر را انتخاب کنید یا لینک مستقیم تصویر را وارد کنید (اختیاری)</small>
-            </div>
-            <label class="full">توضیحات<textarea name="description" rows="3" maxlength="3000"></textarea></label>
-            <label class="full">راهنمای پرداخت دستی<textarea name="payment_instructions" rows="3" maxlength="1500" placeholder="شماره کارت و نام صاحب حساب و توضیحات ارسال رسید"></textarea></label>
+            </fieldset>
+
+            <fieldset class="form-fieldset">
+              <legend>ظرفیت و ثبت‌نام</legend>
+              <div class="form-grid">
+                <label>ظرفیت<input name="capacity" type="number" min="1" max="100000" required></label>
+                <label id="event-person-limit">حداکثر بلیت هر نفر<input name="max_per_user" type="number" min="1" max="100" value="1" required></label>
+                <label class="check full"><input id="team-registration" name="team_registration" type="checkbox" aria-controls="team-event-settings">ثبت‌نام تیمی با مستندات PDF</label>
+                <div class="full" id="team-event-settings" hidden>
+                  <label>حداقل تعداد اعضا با سرپرست<select name="team_min_members"><option value="1">۱ نفر</option><option value="2">۲ نفر</option><option value="3">۳ نفر</option></select></label>
+                  <small>سقف هر تیم ۳ نفر است. ظرفیت بر اساس نفر و هزینه برای کل تیم است. ویرایش اعضا تا پایان ثبت‌نام یا شروع رویداد، هرکدام زودتر باشد، باز است.</small>
+                </div>
+                <label>سقف رزروهای تأییدنشده<input name="pending_booking_limit" type="number" min="1" max="100000" placeholder="خودکار"><small>برای رویداد پولی. خالی بماند، سقف متناسب با ظرفیت تعیین می‌شود.</small></label>
+                <div class="event-checkboxes full">
+                  <label class="check"><input name="active" type="checkbox" checked>رویداد فعال و رزرو باز باشد</label>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="form-fieldset">
+              <legend>تعرفه و پرداخت</legend>
+              <div class="form-grid">
+                <label class="full">مدل قیمت‌گذاری<select name="pricing_mode" id="event-pricing-mode"><option value="fixed">قیمت یکسان برای همه</option><option value="differentiated">قیمت متفاوت برای دانشجوی فردوسی و عموم</option></select></label>
+                <div id="fixed-price-fields" class="event-price-options full"><label><span id="event-price-label">قیمت هر بلیت به تومان</span><input name="price" type="number" min="0" step="1" value="0" required></label></div>
+                <div id="differentiated-price-fields" class="event-price-options full" hidden><label>قیمت هر بلیت برای عموم<input name="public_price" type="number" min="0" step="1" value="0" required></label><label>قیمت هر بلیت برای دانشجوی فردوسی<input name="fum_student_price" type="number" min="0" step="1" value="0" required></label><small class="full">وضعیت دانشجویی از اطلاعات خوداظهاری حساب خوانده می‌شود؛ صحت آن از دانشگاه استعلام نمی‌شود. صفر برای هر تعرفه مجاز است.</small></div>
+                <div class="event-checkboxes full">
+                  <label class="check" id="is-paid-label"><input name="is_paid" type="checkbox">رویداد دارای هزینه است</label>
+                </div>
+                <p id="event-price-error" class="field-error full" hidden></p>
+              </div>
+            </fieldset>
+
+            <fieldset class="form-fieldset">
+              <legend>پوستر و پیام‌ها</legend>
+              <div class="form-grid">
+                <div class="event-poster-field full">
+                  <label for="event-poster-file">پوستر رویداد</label>
+                  <input type="hidden" name="poster_url" id="event-poster-url">
+                  <div class="poster-input-row">
+                    <input type="file" id="event-poster-file" accept="image/png,image/jpeg,image/webp">
+                    <input type="url" id="event-poster-url-input" dir="ltr" placeholder="یا لینک تصویر (https://...) را وارد کنید">
+                  </div>
+                  <div id="poster-preview-wrap" class="poster-preview-wrap" hidden>
+                    <img id="event-poster-preview" class="event-poster-preview" alt="پیش‌نمایش پوستر">
+                    <button type="button" id="event-poster-remove" class="button secondary small">حذف پوستر</button>
+                  </div>
+                  <small>تصویر پوستر را انتخاب کنید یا لینک مستقیم تصویر را وارد کنید (اختیاری)</small>
+                </div>
+                <label class="full">راهنمای پرداخت دستی<textarea name="payment_instructions" rows="3" maxlength="1500" placeholder="شماره کارت و نام صاحب حساب و توضیحات ارسال رسید"></textarea></label>
+              </div>
+            </fieldset>
+
+            <fieldset class="form-fieldset event-question-settings">
+              <legend>پرسش‌ها</legend>
+              <label class="check"><input id="questions-enabled" type="checkbox" aria-controls="questions-options"> دریافت سؤال از ثبت‌نام‌کنندگان قطعی</label>
+              <div id="questions-options" class="form-grid" hidden>
+                <div class="jalali-field">
+                  <label for="questions-date">مهلت ارسال</label>
+                  <div class="jalali-input-row"><input id="questions-date" type="text" dir="ltr" readonly tabindex="-1" placeholder="تاریخ شمسی را انتخاب کنید" aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="questions-date-open" class="button secondary small" type="button">تقویم شمسی</button></div>
+                </div>
+                <div class="jalali-field">
+                  <label for="questions-time">ساعت</label>
+                  <div class="jalali-input-row"><input id="questions-time" type="text" dir="ltr" readonly tabindex="-1" placeholder="۲۳:۵۹" aria-haspopup="dialog" aria-controls="time-dialog"><button id="questions-time-open" class="button secondary small" type="button">انتخاب ساعت</button></div>
+                </div>
+                <label>سقف سؤال هر نفر<select id="questions-max"><option value="1">۱</option><option value="2">۲</option><option value="3" selected>۳</option></select></label>
+              </div>
+              <p id="event-questions-error" class="field-error" hidden></p>
+            </fieldset>
           </div>
-          <fieldset class="event-question-settings">
-            <legend>پرسش‌های رویداد</legend>
-            <label class="check"><input id="questions-enabled" type="checkbox" aria-controls="questions-options"> دریافت سؤال از ثبت‌نام‌کنندگان قطعی</label>
-            <div id="questions-options" class="form-grid" hidden>
-              <div class="jalali-field">
-                <label for="questions-date">مهلت ارسال</label>
-                <div class="jalali-input-row"><input id="questions-date" type="text" dir="ltr" readonly placeholder="تاریخ شمسی را انتخاب کنید" aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="questions-date-open" class="button secondary" type="button">تقویم شمسی</button></div>
-              </div>
-              <div class="jalali-field">
-                <label for="questions-time">ساعت</label>
-                <div class="jalali-input-row"><input id="questions-time" type="text" dir="ltr" readonly placeholder="۲۳:۵۹" aria-haspopup="dialog" aria-controls="time-dialog"><button id="questions-time-open" class="button secondary" type="button">انتخاب ساعت</button></div>
-              </div>
-              <label>سقف سؤال هر نفر<select id="questions-max"><option value="1">۱</option><option value="2">۲</option><option value="3" selected>۳</option></select></label>
-            </div>
-          </fieldset>
-          <div class="form-actions"><button class="button" type="submit">ذخیره رویداد</button></div>
+          <div class="form-actions sticky-form-actions"><button class="button" type="submit">ذخیره رویداد</button><button type="button" id="cancel-event-bottom" class="button secondary">بستن</button></div>
         </form>
         <div id="events-list" class="event-grid"></div>
       </section>
-        <dialog id="jalali-dialog" class="jalali-dialog" aria-labelledby="jalali-dialog-title"><div class="jalali-calendar-header"><button id="jalali-prev" class="button secondary small" type="button" aria-label="ماه قبل">›</button><strong id="jalali-dialog-title" aria-live="polite"></strong><button id="jalali-next" class="button secondary small" type="button" aria-label="ماه بعد">‹</button></div><div class="jalali-selects"><label>سال<select id="jalali-year" aria-label="سال شمسی"></select></label><label>ماه<select id="jalali-month" aria-label="ماه شمسی"></select></label><label>روز<select id="jalali-day" aria-label="روز ماه"></select></label></div><div class="jalali-weekdays" aria-hidden="true"><span>ش</span><span>ی</span><span>د</span><span>س</span><span>چ</span><span>پ</span><span>ج</span></div><div id="jalali-days" class="jalali-days" role="group" aria-label="روزهای ماه"></div><div class="jalali-dialog-actions"><button id="jalali-today" class="button secondary" type="button">امروز</button><div><button id="jalali-close" class="button secondary" type="button">بستن</button><button id="jalali-confirm" class="button" type="button">انتخاب تاریخ</button></div></div></dialog>
-        <dialog id="time-dialog" class="jalali-dialog" aria-labelledby="time-dialog-title"><strong id="time-dialog-title" class="time-dialog-title">انتخاب ساعت شروع</strong><div class="time-selects"><label>ساعت<select id="time-hour" aria-label="ساعت شروع"></select></label><label>دقیقه<select id="time-minute" aria-label="دقیقه شروع"></select></label></div><div class="jalali-dialog-actions"><button id="time-cancel" class="button secondary" type="button">انصراف</button><button id="time-confirm" class="button" type="button">ثبت ساعت</button></div></dialog>
+
+      <dialog id="jalali-dialog" class="jalali-dialog" aria-labelledby="jalali-dialog-title"><div class="jalali-calendar-header"><button id="jalali-prev" class="button secondary small" type="button" aria-label="ماه قبل">›</button><strong id="jalali-dialog-title" aria-live="polite"></strong><button id="jalali-next" class="button secondary small" type="button" aria-label="ماه بعد">‹</button></div><div class="jalali-selects"><label>سال<select id="jalali-year" aria-label="سال شمسی"></select></label><label>ماه<select id="jalali-month" aria-label="ماه شمسی"></select></label><label>روز<select id="jalali-day" aria-label="روز ماه"></select></label></div><div class="jalali-weekdays" aria-hidden="true"><span>ش</span><span>ی</span><span>د</span><span>س</span><span>چ</span><span>پ</span><span>ج</span></div><div id="jalali-days" class="jalali-days" role="group" aria-label="روزهای ماه"></div><div class="jalali-dialog-actions"><button id="jalali-today" class="button secondary" type="button">امروز</button><div><button id="jalali-close" class="button secondary" type="button">بستن</button><button id="jalali-confirm" class="button" type="button">انتخاب تاریخ</button></div></div></dialog>
+      <dialog id="time-dialog" class="jalali-dialog" aria-labelledby="time-dialog-title"><strong id="time-dialog-title" class="time-dialog-title">انتخاب ساعت شروع</strong><div class="time-selects"><label>ساعت<select id="time-hour" aria-label="ساعت شروع"></select></label><label>دقیقه<select id="time-minute" aria-label="دقیقه شروع"></select></label></div><div class="jalali-dialog-actions"><button id="time-cancel" class="button secondary" type="button">انصراف</button><button id="time-confirm" class="button" type="button">ثبت ساعت</button></div></dialog>
       <dialog id="questions-dialog" class="questions-dialog" aria-labelledby="questions-title">
         <div class="section-heading">
           <h2 id="questions-title">پرسش‌های رویداد</h2>
@@ -142,15 +229,19 @@
         <p id="questions-status" class="muted" role="status"></p>
         <div id="question-list"></div>
       </dialog>
+
       <section id="view-places" data-panel="places" hidden>
         <form id="place-form" class="panel form-panel"><h2 id="place-form-title">افزودن مکان</h2><input name="id" type="hidden"><div class="form-grid"><label>نام مکان<input name="name" maxlength="200" required></label><label>ظرفیت<input name="capacity" type="number" min="1" max="100000" required></label><label class="full">نشانی<textarea name="address" rows="2" maxlength="1000" required></textarea></label><label class="full">لینک مکان در نشان<input name="map_url" type="url" dir="ltr" inputmode="url" maxlength="1000" placeholder="https://neshan.org/maps/..."><small>لینک اشتراک‌گذاری مکان را از نشان کپی کنید</small></label></div><div class="form-actions"><button class="button" type="submit">ذخیره مکان</button><button id="reset-place" class="button secondary" type="button">پاک کردن فرم</button></div></form>
         <div id="places-list"></div>
       </section>
+
       <section id="view-orders" data-panel="orders" hidden>
-        <div class="toolbar"><label>وضعیت<select id="order-status"><option value="pending">در انتظار بررسی</option><option value="approved">تأییدشده</option><option value="rejected">ردشده</option><option value="reserved">رزروشده</option><option value="expired">منقضی‌شده</option><option value="">همه وضعیت‌ها</option></select></label><label>رویداد<select id="orders-event" class="event-filter"></select></label></div>
+        <div class="toolbar orders-toolbar"><label>وضعیت<select id="order-status"><option value="pending">در انتظار بررسی</option><option value="approved">تأییدشده</option><option value="rejected">ردشده</option><option value="reserved">رزروشده</option><option value="expired">منقضی‌شده</option><option value="">همه وضعیت‌ها</option></select></label><label>رویداد<select id="orders-event" class="event-filter"></select></label></div>
+        <p class="muted orders-reminder">قبل از تأیید، رسید و مبلغ واریز را با حساب مقصد تطبیق دهید</p>
         <div id="orders-focused" class="panel form-panel" hidden></div>
-        <p class="muted">قبل از تأیید، رسید و مبلغ واریز را با حساب مقصد تطبیق دهید</p><div id="orders-list"></div>
+        <div id="orders-list"></div>
       </section>
+
       <section id="view-finance" data-panel="finance" hidden>
         <div class="toolbar fin-header">
           <div>
@@ -182,14 +273,14 @@
             <div class="jalali-field">
               <label for="fin-from">از تاریخ (شمسی)</label>
               <div class="jalali-input-row">
-                <input id="fin-from" type="text" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog">
+                <input id="fin-from" type="text" dir="ltr" readonly tabindex="-1" aria-haspopup="dialog" aria-controls="jalali-dialog">
                 <button id="fin-from-open" class="button secondary small" type="button">تقویم</button>
               </div>
             </div>
             <div class="jalali-field">
               <label for="fin-to">تا تاریخ (شمسی)</label>
               <div class="jalali-input-row">
-                <input id="fin-to" type="text" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog">
+                <input id="fin-to" type="text" dir="ltr" readonly tabindex="-1" aria-haspopup="dialog" aria-controls="jalali-dialog">
                 <button id="fin-to-open" class="button secondary small" type="button">تقویم</button>
               </div>
             </div>
@@ -339,7 +430,7 @@
             <div class="jalali-field">
               <label for="fin-entry-date">تاریخ تراکنش (شمسی)</label>
               <div class="jalali-input-row">
-                <input id="fin-entry-date" name="date" type="text" dir="ltr" readonly required aria-haspopup="dialog" aria-controls="jalali-dialog">
+                <input id="fin-entry-date" name="date" type="text" dir="ltr" readonly tabindex="-1" required aria-haspopup="dialog" aria-controls="jalali-dialog">
                 <button id="fin-entry-date-open" class="button secondary small" type="button">انتخاب تاریخ</button>
               </div>
             </div>
@@ -412,8 +503,9 @@
           <div class="form-actions"><button class="button" type="submit">ذخیره نتیجه</button></div>
         </form>
       </dialog>
+
       <dialog id="team-dialog" class="support-dialog" aria-labelledby="team-editor-title">
-        <div class="section-heading"><h2 id="team-editor-title">مدیریت اعضای تیم</h2><form method="dialog"><button class="button secondary small">بستن</button></form></div>
+        <div class="section-heading"><h2 id="team-editor-title">مدیریت اعضای تیم</h2><form method="dialog"><button class="button secondary small" type="submit">بستن</button></form></div>
         <p id="team-editor-captain"></p>
         <form id="team-editor-form">
           <label>نام هم‌تیمی‌ها، هر نفر در یک خط<textarea id="team-editor-members" rows="3" maxlength="202"></textarea></label>
@@ -421,14 +513,21 @@
           <div class="form-actions"><button class="button" type="submit">ذخیرهٔ اعضا</button></div>
         </form>
       </dialog>
+
       <section id="view-support" data-panel="support" hidden>
         <div class="toolbar"><label>وضعیت تیکت<select id="support-filter"><option value="">همهٔ تیکت‌ها</option><option value="new">جدید</option><option value="in_review">در حال بررسی</option><option value="waiting_user">منتظر پاسخ کاربر</option><option value="closed">بسته</option></select></label></div>
         <div id="support-list"></div>
       </section>
+
       <dialog id="support-dialog" class="support-dialog" aria-labelledby="support-title">
-        <div class="section-heading"><h2 id="support-title">تیکت پشتیبانی</h2><form method="dialog"><button class="button secondary small" type="submit">بستن پنجره</button></form></div>
-        <div id="support-summary"></div>
-        <div id="support-actions" class="actions"></div>
+        <div class="support-dialog-head">
+          <div class="section-heading">
+            <div class="actions"><h2 id="support-title">تیکت پشتیبانی</h2><span id="support-status-badge" class="badge muted" hidden></span></div>
+            <form method="dialog"><button class="button secondary small" type="submit">بستن پنجره</button></form>
+          </div>
+          <div id="support-summary"></div>
+          <div id="support-actions" class="actions"></div>
+        </div>
         <div id="support-thread"></div>
         <form id="support-reply" hidden>
           <label>پاسخ به کاربر<textarea name="text" rows="4" required maxlength="1000"></textarea></label>
@@ -436,63 +535,111 @@
           <div class="form-actions"><button class="button" type="submit">ارسال پاسخ</button></div>
         </form>
       </dialog>
+
       <section id="view-tickets" data-panel="tickets" hidden>
-        <div class="toolbar"><label>رویداد<select id="tickets-event" class="event-filter"></select></label><div class="actions"><a id="export-tickets" class="button secondary" href="/api/export/tickets">خروجی CSV بلیت‌ها</a><a id="export-confirmed-tickets" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a><a id="print-tickets" class="button secondary" href="/api/print" target="_blank" rel="noopener noreferrer">چاپ بلیت‌ها</a></div></div><div id="tickets-list"></div>
+        <div class="toolbar"><label>رویداد<select id="tickets-event" class="event-filter"></select></label><div class="actions"><a id="export-tickets" class="button secondary" href="/api/export/tickets">خروجی CSV بلیت‌ها</a><a id="export-confirmed-tickets" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a><a id="print-tickets" class="button secondary" href="/api/print" target="_blank" rel="noopener noreferrer">چاپ بلیت‌ها</a></div></div>
+        <p class="muted tickets-print-hint">چاپ بلیت‌ها فقط با انتخاب یک رویداد فعال است.</p>
+        <div id="tickets-list"></div>
       </section>
+
       <section id="view-checkin" data-panel="checkin" hidden>
-        <div class="checkin-layout"><div class="panel form-panel"><p class="eyebrow">پذیرش شرکت‌کنندگان</p><h2>بلیت را بررسی و ورود را ثبت کنید</h2><p class="muted">کد کوتاه پذیرش یا لینک کامل بلیت را وارد کنید یا QR را با دوربین بخوانید</p><form id="checkin-form"><label>کد پذیرش یا لینک بلیت<input id="checkin-token" dir="ltr" autocomplete="off" spellcheck="false" required maxlength="1000"></label><div class="form-actions"><button class="button" type="submit">بررسی و ثبت ورود</button><button id="camera-start" class="button secondary" type="button">اسکن با دوربین</button><button id="camera-stop" class="button secondary" type="button" hidden>بستن دوربین</button></div></form><p id="camera-message" class="muted" role="status"></p><video id="camera" autoplay playsinline muted hidden></video></div><div id="checkin-result" class="panel scan-result" aria-live="polite"><span class="scan-symbol" aria-hidden="true">↗</span><h2>آماده پذیرش</h2><p>نتیجه بررسی بلیت اینجا نمایش داده می‌شود</p></div></div>
+        <div class="checkin-layout">
+          <div class="panel form-panel checkin-form-panel">
+            <p class="eyebrow">پذیرش شرکت‌کنندگان</p>
+            <h2>بلیت را بررسی و ورود را ثبت کنید</h2>
+            <p class="muted">کد ۸ رقمی یا لینک کامل را وارد کنید</p>
+            <form id="checkin-form">
+              <label>کد پذیرش یا لینک بلیت<input id="checkin-token" dir="ltr" autocomplete="off" spellcheck="false" required maxlength="1000"></label>
+              <div class="form-actions checkin-actions">
+                <button class="button" type="submit">بررسی و ثبت ورود</button>
+                <button id="camera-start" class="button secondary" type="button">اسکن با دوربین</button>
+                <button id="camera-stop" class="button secondary" type="button" hidden>بستن دوربین</button>
+              </div>
+            </form>
+          </div>
+          <div id="checkin-result" class="panel scan-result" aria-live="polite">
+            <span class="scan-symbol" aria-hidden="true">↗</span>
+            <h2>آماده پذیرش</h2>
+            <p>نتیجه بررسی بلیت اینجا نمایش داده می‌شود</p>
+          </div>
+          <div class="panel form-panel checkin-camera-panel">
+            <p id="camera-message" class="muted" role="status"></p>
+            <video id="camera" autoplay playsinline muted hidden></video>
+          </div>
+        </div>
       </section>
-      <section id="view-users" data-panel="users" hidden><div class="toolbar participants-toolbar"><label>جستجوی شرکت‌کننده<input id="users-search" type="search" maxlength="100" autocomplete="off" placeholder="نام، شناسه، تلفن، دانشکده یا رشته"></label><label>دسته‌بندی بر اساس رویداد<select id="users-event" class="audience-event-filter" data-all-label="همه شرکت‌کنندگان"></select></label><div class="actions"><a class="button secondary" href="/api/export/users">CSV همهٔ کاربران</a><a id="export-confirmed-users" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a></div></div><div id="users-list"></div></section>
+
+      <section id="view-users" data-panel="users" hidden>
+        <div class="toolbar participants-toolbar"><label>جستجوی شرکت‌کننده<input id="users-search" type="search" maxlength="100" autocomplete="off" placeholder="نام، شناسه، تلفن، دانشکده یا رشته"></label><label>دسته‌بندی بر اساس رویداد<select id="users-event" class="audience-event-filter" data-all-label="همه شرکت‌کنندگان"></select></label><div class="actions"><a class="button secondary" href="/api/export/users">CSV همهٔ کاربران</a><a id="export-confirmed-users" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a></div></div>
+        <div id="users-list"></div>
+      </section>
+
       <section id="view-broadcast" data-panel="broadcast" hidden>
         <form id="broadcast-form" class="panel form-panel narrow">
           <h2>ارسال اطلاعیه</h2>
-          <label for="broadcast-mode">دریافت‌کنندگان
-            <select id="broadcast-mode" required>
-              <option value="">گیرنده را انتخاب کنید</option>
-              <option value="all">همهٔ کاربران ثبت‌نام‌شده</option>
-              <option value="events">ثبت‌نام قطعی در رویدادهای انتخابی</option>
-              <option value="exclude">همه به‌جز ثبت‌نام قطعی در رویدادهای انتخابی</option>
-              <option value="users">کاربران انتخابی</option>
-            </select>
-          </label>
-          <fieldset id="broadcast-event-fields" class="broadcast-fields" hidden>
-            <legend>رویدادها</legend>
-            <label>جستجوی رویداد<input id="broadcast-event-search" type="search" maxlength="100"></label>
-            <p id="broadcast-event-count" class="muted" role="status"></p>
-            <div id="broadcast-events" class="broadcast-options"></div>
-          </fieldset>
-          <fieldset id="broadcast-user-fields" class="broadcast-fields" hidden>
-            <legend>انتخاب کاربران</legend>
-            <label for="broadcast-user-search">نام، نام کاربری یا شناسهٔ تلگرام</label>
-            <div class="jalali-input-row"><input id="broadcast-user-search" type="search" autocomplete="off" maxlength="100"><button id="broadcast-find-user" class="button secondary" type="button">جستجو</button></div>
-            <div id="broadcast-users" class="broadcast-options"></div>
-            <p id="broadcast-selected-count" class="muted" role="status" hidden></p>
-            <ul id="broadcast-selected-users" class="broadcast-user-list" aria-label="کاربران انتخاب‌شده" hidden></ul>
-          </fieldset>
-          <div class="form-actions"><button id="broadcast-preview" class="button secondary" type="button">بررسی گیرنده‌ها</button><span id="broadcast-audience-result" class="broadcast-audience-result" role="status"></span></div>
-          <ul id="broadcast-preview-users" class="broadcast-user-list" aria-label="فهرست نهایی گیرنده‌ها" hidden></ul>
-          <label>متن پیام<textarea name="text" rows="7" required maxlength="3500"></textarea></label>
-          <label>زمان ارسال<select id="broadcast-when"><option value="now">ارسال اکنون</option><option value="later">زمان‌بندی</option></select></label>
-          <div id="broadcast-schedule" class="form-grid broadcast-fields" hidden>
-            <div><label for="broadcast-date">تاریخ شمسی</label><div class="jalali-input-row"><input id="broadcast-date" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="broadcast-date-open" class="button secondary" type="button">انتخاب تاریخ</button></div></div>
-            <div><label for="broadcast-time">ساعت تهران</label><div class="jalali-input-row"><input id="broadcast-time" dir="ltr" readonly aria-haspopup="dialog" aria-controls="time-dialog"><button id="broadcast-time-open" class="button secondary" type="button">انتخاب ساعت</button></div></div>
-            <small id="broadcast-schedule-note" class="full">فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.</small>
+          <div class="event-form-sections">
+            <fieldset class="form-fieldset">
+              <legend>گیرنده‌ها</legend>
+              <label for="broadcast-mode">گروه گیرندگان
+                <select id="broadcast-mode" required>
+                  <option value="">گیرنده را انتخاب کنید</option>
+                  <option value="all">همهٔ کاربران ثبت‌نام‌شده</option>
+                  <option value="events">ثبت‌نام قطعی در رویدادهای انتخابی</option>
+                  <option value="exclude">همه به‌جز ثبت‌نام قطعی در رویدادهای انتخابی</option>
+                  <option value="users">کاربران انتخابی</option>
+                </select>
+              </label>
+              <fieldset id="broadcast-event-fields" class="broadcast-fields" hidden>
+                <legend>رویدادها</legend>
+                <label>جستجوی رویداد<input id="broadcast-event-search" type="search" maxlength="100"></label>
+                <p id="broadcast-event-count" class="muted" role="status"></p>
+                <div id="broadcast-events" class="broadcast-options"></div>
+              </fieldset>
+              <fieldset id="broadcast-user-fields" class="broadcast-fields" hidden>
+                <legend>انتخاب کاربران</legend>
+                <label for="broadcast-user-search">نام، نام کاربری یا شناسهٔ تلگرام</label>
+                <div class="jalali-input-row"><input id="broadcast-user-search" type="search" autocomplete="off" maxlength="100"><button id="broadcast-find-user" class="button secondary" type="button">جستجو</button></div>
+                <div id="broadcast-users" class="broadcast-options"></div>
+                <p id="broadcast-selected-count" class="muted" role="status" hidden></p>
+                <ul id="broadcast-selected-users" class="broadcast-user-list" aria-label="کاربران انتخاب‌شده" hidden></ul>
+              </fieldset>
+            </fieldset>
+
+            <fieldset class="form-fieldset">
+              <legend>متن و زمان</legend>
+              <label>متن پیام<textarea name="text" rows="7" required maxlength="3500"></textarea></label>
+              <label>زمان ارسال<select id="broadcast-when"><option value="now">ارسال اکنون</option><option value="later">زمان‌بندی</option></select></label>
+              <div id="broadcast-schedule" class="form-grid broadcast-fields" hidden>
+                <div><label for="broadcast-date">تاریخ شمسی</label><div class="jalali-input-row"><input id="broadcast-date" dir="ltr" readonly tabindex="-1" aria-haspopup="dialog" aria-controls="jalali-dialog"><button id="broadcast-date-open" class="button secondary small" type="button">انتخاب تاریخ</button></div></div>
+                <div><label for="broadcast-time">ساعت تهران</label><div class="jalali-input-row"><input id="broadcast-time" dir="ltr" readonly tabindex="-1" aria-haspopup="dialog" aria-controls="time-dialog"><button id="broadcast-time-open" class="button secondary small" type="button">انتخاب ساعت</button></div></div>
+                <small id="broadcast-schedule-note" class="full">فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.</small>
+              </div>
+            </fieldset>
+
+            <fieldset class="form-fieldset">
+              <legend>بررسی و ثبت</legend>
+              <div class="form-actions"><button id="broadcast-preview" class="button secondary" type="button">بررسی گیرنده‌ها</button><span id="broadcast-audience-result" class="broadcast-audience-result" role="status"></span></div>
+              <ul id="broadcast-preview-users" class="broadcast-user-list" aria-label="فهرست نهایی گیرنده‌ها" hidden></ul>
+              <label class="check"><input name="confirm" type="checkbox" required>متن، گیرنده‌ها و زمان ارسال را بررسی کردم</label>
+              <div class="form-actions"><button id="broadcast-submit" class="button" type="submit">ثبت در صف ارسال</button></div>
+              <p id="broadcast-result" role="status"></p>
+            </fieldset>
           </div>
-          <label class="check"><input name="confirm" type="checkbox" required>متن، گیرنده‌ها و زمان ارسال را بررسی کردم</label>
-          <div class="form-actions"><button id="broadcast-submit" class="button" type="submit">ثبت در صف ارسال</button></div>
-          <p id="broadcast-result" role="status"></p>
         </form>
         <div class="section-heading"><h2>تاریخچهٔ ارسال‌ها</h2><button id="broadcast-refresh" class="button secondary small" type="button">به‌روزرسانی</button></div>
         <div id="broadcast-history"></div>
       </section>
+
       <section id="view-admins" data-panel="admins" hidden><form id="admin-form" class="panel form-panel"><h2>افزودن مدیر</h2><div class="form-grid"><label>شناسه عددی تلگرام<input name="user_id" inputmode="numeric" pattern="[0-9]+" required></label><label>سطح دسترسی<select name="role"><option value="admin">مدیر رویدادها</option><option value="checkin">فقط ثبت ورود</option></select></label></div><p class="muted">کاربر باید قبلا ربات را در گفتگوی خصوصی شروع کرده باشد</p><button class="button" type="submit">ثبت دسترسی</button></form><div id="admins-list"></div></section>
+
       <section id="view-settings" data-panel="settings" hidden>
-        <div class="settings-grid"><div class="panel form-panel"><span class="eyebrow">داده‌های قابل انتقال</span><h2>دریافت نسخه پشتیبان</h2><p>فایل شامل اطلاعات کاربران و سفارش‌ها است و باید در محل خصوصی و امن نگهداری شود</p><div class="actions"><a class="button" href="/api/backup">دریافت پشتیبان JSON</a><a class="button secondary finance-owner-only" href="/api/finance/backup.json" hidden>پشتیبان خصوصی شامل امور مالی</a></div></div><div class="panel form-panel"><span class="eyebrow">مدیریت ظرفیت</span><h2>پاکسازی رزروهای منقضی</h2><p>رزروهایی که مهلت آن‌ها تمام شده آزاد می‌شوند تا ظرفیت دوباره در دسترس قرار بگیرد</p><button id="expire" class="button secondary">اجرای پاکسازی</button><p id="expire-result" role="status"></p></div></div>
+        <div class="settings-grid"><div class="panel form-panel"><span class="eyebrow">داده‌های قابل انتقال</span><h2>دریافت نسخه پشتیبان</h2><p>فایل شامل اطلاعات کاربران و سفارش‌ها است و باید در محل خصوصی و امن نگهداری شود</p><div class="actions"><a class="button" href="/api/backup">دریافت پشتیبان JSON</a><a class="button secondary finance-owner-only" href="/api/finance/backup.json" hidden>پشتیبان خصوصی شامل امور مالی</a></div></div><div class="panel form-panel"><span class="eyebrow">مدیریت ظرفیت</span><h2>پاکسازی رزروهای منقضی</h2><p>رزروهایی که مهلت آن‌ها تمام شده آزاد می‌شوند تا ظرفیت دوباره در دسترس قرار بگیرد</p><button id="expire" class="button secondary" type="button">اجرای پاکسازی</button><p id="expire-result" role="status"></p></div></div>
         <div class="panel form-panel">
           <h2>مسدودسازی‌های خودکار تلگرام</h2>
           <div id="telegram-abuse-blocks"></div>
         </div>
       </section>
+
       <footer class="main-footer">انجمن علمی رباتیک دانشگاه فردوسی مشهد <span>مدیریت رویداد و بلیت</span></footer>
     </main>
   </div>

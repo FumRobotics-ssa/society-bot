@@ -24,30 +24,33 @@
   flex-wrap: wrap;
   flex-direction: row;
   gap: 8px;
+  max-width: 100%;
   margin-bottom: 18px;
   border-bottom: 1px solid var(--line);
   padding-bottom: 12px;
 }
 
 .fin-tab {
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   background: var(--surface);
   color: var(--muted);
   border-radius: 8px;
   padding: 8px 16px;
-  font-size: 12px;
+  min-height: 38px;
+  font-size: 13px;
   font-weight: 600;
 }
 
 .fin-tab:hover {
   background: var(--paper);
   color: var(--ink);
+  border-color: var(--secondary-ink);
 }
 
 .fin-tab.active {
-  background: var(--green);
-  border-color: var(--green);
-  color: var(--white);
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink);
 }
 
 .fin-filters {
@@ -144,19 +147,19 @@
 }
 
 .fin-swatch-in {
-  background: var(--green);
-  border-color: var(--green);
+  background: var(--primary);
+  border-color: var(--primary);
 }
 
 .fin-swatch-out {
   background: repeating-linear-gradient(
     -45deg,
-    #74a2f0,
-    #74a2f0 3px,
-    #0f131a 3px,
-    #0f131a 6px
+    #9EB8FF,
+    #9EB8FF 3px,
+    #0F131A 3px,
+    #0F131A 6px
   );
-  border-color: #74a2f0;
+  border-color: #9EB8FF;
 }
 
 .fin-chart-wrap {
@@ -174,7 +177,7 @@
 }
 
 .fin-svg-axis {
-  stroke: var(--line);
+  stroke: var(--control-border);
   stroke-width: 1;
 }
 
@@ -191,17 +194,17 @@
 
 .fin-svg-label {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-family: inherit;
 }
 
 .fin-bar-in {
-  fill: var(--green);
+  fill: var(--primary);
 }
 
 .fin-bar-out {
   fill: url(#fin-outflow-hatch);
-  stroke: #74a2f0;
+  stroke: #9EB8FF;
   stroke-width: 1;
 }
 
@@ -210,7 +213,7 @@
 }
 
 .fin-bar-group:focus-visible {
-  outline: 2px solid #ffffff;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -262,15 +265,16 @@
   width: 100%;
   text-align: right;
   padding: 10px 12px;
+  min-height: 40px;
   border-radius: 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   background: var(--paper);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .fin-follow-btn:hover {
-  border-color: var(--green);
+  border-color: var(--secondary-ink);
 }
 
 .fin-side-events-head {
@@ -306,13 +310,14 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
   margin-bottom: 14px;
 }
 
 .fin-subtabs .button.active {
-  background: var(--green);
-  color: var(--white);
-  border-color: var(--green);
+  background: var(--primary);
+  color: var(--primary-ink);
+  border-color: var(--primary);
 }
 
 .fin-events-cashflow-head {
@@ -412,23 +417,23 @@
 }
 
 .fin-badge-ticket {
-  border: 1px solid var(--green);
+  border: 1px solid var(--badge-ok-ink);
 }
 
 .fin-badge-manual {
-  border: 1px solid var(--muted);
+  border: 1px solid var(--control-border);
 }
 
 .fin-badge-refund {
-  border: 1px solid var(--muted);
+  border: 1px solid var(--badge-warn-ink);
 }
 
 .fin-badge-transfer {
-  border: 1px dashed var(--muted);
+  border: 1px dashed var(--control-border);
 }
 
 .fin-badge-reversal {
-  border: 1px dashed var(--green);
+  border: 1px dashed var(--badge-err-ink);
 }
 
 #fin-error-box {
@@ -448,6 +453,26 @@
   }
   .fin-ledger-toolbar {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .fin-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 10px;
+    scrollbar-width: thin;
+  }
+  .fin-tab {
+    flex: none;
+    min-height: 44px;
+    white-space: nowrap;
+  }
+  .fin-subtabs .button {
+    min-height: 44px;
+  }
+  .fin-follow-btn {
+    min-height: 44px;
   }
 }
 
