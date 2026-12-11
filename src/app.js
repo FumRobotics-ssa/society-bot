@@ -2,8 +2,9 @@ import qr from 'qrcode-generator';
 import { Store, neshanUrl } from './store.js';
 import { exchangeLogin, getSession, sessionCookie, validOrigin, cookieToken, digest, now, safeEqual } from './auth.js';
 import { receiveUpdate, runJobs } from './jobs.js';
-import { exportBackup } from './backup.js';
+import { backupDate, exportBackup } from './backup.js';
 import { notifyOrder } from './bot.js';
+import { FinanceStore, isFinanceEnabled } from './finance.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
 import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
 
@@ -25,10 +26,15 @@ async function body(request, max = 1048576) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { fail('JSON نامعتبر است'); }
 }
-export function csv(rows, columns = Object.keys(rows[0] || {}).filter(key => !['profile', 'profile_json', 'token'].includes(key))) {
+export function csv(rows, columns = Object.keys(rows[0] || {}).filter(key => !['profile', 'profile_json', 'token'].includes(key)), options = {}) {
   if (!columns.length) return '\uFEFF';
-  const quote = value => '"' + String(value ?? '').replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""') + '"';
-  return '\uFEFF' + [columns.map(quote).join(','), ...rows.map(row => columns.map(key => quote(row[key])).join(','))].join('\r\n');
+  const numeric = new Set(options?.numericColumns || []);
+  const quote = (value, key) => {
+    const text = String(value ?? '');
+    if (key && numeric.has(key) && /^-?\d+$/.test(text)) return '"' + text + '"';
+    return '"' + text.replace(/^(?:[\s\u0000-\u001f]*[=+@\-]|[\t\r])/, "'$&").replaceAll('"', '""') + '"';
+  };
+  return '\uFEFF' + [columns.map(col => quote(col)).join(','), ...rows.map(row => columns.map(key => quote(row[key], key)).join(','))].join('\r\n');
 }
 function download(content, filename, type) { return new Response(content, { headers: { 'Content-Type': type, 'Content-Disposition': `attachment; filename="${filename}"` } }); }
 function shortTicketCode(value) {
@@ -124,7 +130,11 @@ async function api(request, env, store, url) {
   }
   const session = await getSession(request, env, store);
   if (!session) fail('برای ادامه از ربات وارد پنل شوید', 401);
-  if (path === '/api/me') return json(session);
+  if (path === '/api/me') {
+    return json(session.role === 'owner' || session.role === 'admin'
+      ? { ...session, finance_enabled: isFinanceEnabled(env) }
+      : session);
+  }
   if (path === '/api/logout' && method === 'POST') {
     await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash=?').bind(await digest(cookieToken(request))).run();
     return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(request, '', 0) });
@@ -141,6 +151,64 @@ async function api(request, env, store, url) {
       ...(ticket.team_registration ? { team_name: ticket.team_name, team_size: ticket.quantity } : {}) });
   }
   if (session.role === 'checkin') fail('دسترسی شما فقط برای ثبت ورود است', 403);
+  if (path.startsWith('/api/finance/')) {
+    if (!isFinanceEnabled(env)) fail('بخش امور مالی فعال نیست', 404);
+    const finance = new FinanceStore(env.DB);
+    if (path === '/api/finance/summary' && method === 'GET') return json(await finance.summary(url.searchParams));
+    if (path === '/api/finance/entries' && method === 'GET') return json(await finance.listEntries(url.searchParams));
+    if (path === '/api/finance/entries' && method === 'POST') {
+      const result = await finance.createEntry(await body(request, 8192), session.user_id);
+      return json(result, result.duplicate ? 200 : 201);
+    }
+    const entryReverse = /^\/api\/finance\/entries\/([^/]+)\/reverse$/.exec(path);
+    if (entryReverse && method === 'POST') {
+      const result = await finance.reverseEntry(entryReverse[1], await body(request, 4096), session.user_id);
+      return json(result, result.duplicate ? 200 : 201);
+    }
+    const entryDetail = /^\/api\/finance\/entries\/([^/]+)$/.exec(path);
+    if (entryDetail && method === 'GET') return json(await finance.getEntry(entryDetail[1]));
+    const orderCash = /^\/api\/finance\/orders\/([^/]+)\/cash$/.exec(path);
+    if (orderCash && method === 'PATCH') return json(await finance.updateOrderCash(orderCash[1], await body(request, 8192), session.user_id));
+    const orderDetail = /^\/api\/finance\/orders\/([^/]+)$/.exec(path);
+    if (orderDetail && method === 'GET') return json(await finance.getOrderDetail(orderDetail[1]));
+    if (path === '/api/finance/events' && method === 'GET') return json(await finance.listEvents(url.searchParams));
+    const eventOutcome = /^\/api\/finance\/events\/(\d+)\/outcome$/.exec(path);
+    if (eventOutcome && method === 'PATCH') return json(await finance.setEventOutcome(eventOutcome[1], await body(request, 4096), session.user_id));
+    if (path === '/api/finance/follow-up' && method === 'GET') return json(await finance.followUp(url.searchParams));
+    if (path === '/api/finance/accounts' && method === 'GET') return json(await finance.listAccounts(url.searchParams));
+    if (path === '/api/finance/accounts' && method === 'POST') {
+      if (session.role !== 'owner') fail('فقط مالک می‌تواند حساب تعریف کند', 403);
+      return json(await finance.createAccount(await body(request, 2048), session.user_id), 201);
+    }
+    const accountRoute = /^\/api\/finance\/accounts\/(\d+)$/.exec(path);
+    if (accountRoute && method === 'PATCH') {
+      if (session.role !== 'owner') fail('فقط مالک می‌تواند حساب را ویرایش کند', 403);
+      return json(await finance.updateAccount(accountRoute[1], await body(request, 2048), session.user_id));
+    }
+    if (path === '/api/finance/export.csv' && method === 'GET') {
+      const { filters, rows } = await finance.exportCsvRows(url.searchParams);
+      const columns = [
+        'row_id', 'local_date', 'date_basis', 'kind', 'category', 'event_id', 'event_name',
+        'order_id', 'account', 'transfer_to', 'inflow_toman', 'outflow_toman', 'signed_cash_toman',
+        'reconciliation_status', 'reference', 'note',
+      ];
+      return download(
+        csv(rows, columns, { numericColumns: ['inflow_toman', 'outflow_toman', 'signed_cash_toman'] }),
+        `robotics-society-finance-${filters.from.replaceAll('/', '-')}-${filters.to.replaceAll('/', '-')}.csv`,
+        'text/csv;charset=utf-8',
+      );
+    }
+    if (path === '/api/finance/backup.json' && method === 'GET') {
+      if (session.role !== 'owner') fail('فقط مالک می‌تواند پشتیبان کامل مالی تهیه کند', 403);
+      await store.audit(session.user_id, 'backup.export_finance', 'database', {});
+      return download(
+        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true }),
+        `robotics-society-finance-${backupDate()}.json`,
+        'application/json',
+      );
+    }
+    fail('مسیر پیدا نشد', 404);
+  }
   if (path === '/api/stats' && method === 'GET') {
     const stats = await store.stats();
     const jobs = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM inbox WHERE status='failed') AS failed_inbox,(SELECT COUNT(*) FROM outbox WHERE status='failed') AS failed_outbox").first();
@@ -201,6 +269,13 @@ async function api(request, env, store, url) {
     return json(result ?? { ok: true });
   }
   if (path === '/api/orders' && method === 'GET') return json(await store.listOrders({ ...pagination(url), status: url.searchParams.get('status') || undefined, eventId: url.searchParams.get('eventId') || undefined }));
+  const singleOrder = path.match(/^\/api\/orders\/([a-zA-Z0-9_-]{1,100})$/);
+  if (singleOrder && method === 'GET') {
+    const order = await store.getOrder(singleOrder[1]);
+    if (!order) fail('سفارش پیدا نشد', 404);
+    const { tickets: _tickets, ...safeOrder } = order;
+    return json({ order: safeOrder });
+  }
   const review = path.match(/^\/api\/orders\/([a-zA-Z0-9-]+)\/review$/);
   if (review && method === 'POST') {
     const data = await body(request); if (typeof data.approve !== 'boolean') fail('وضعیت تایید نامعتبر است');
@@ -356,7 +431,7 @@ async function route(request, env, ctx) {
     return html(page(ticketHTML(row, env)));
   }
   if (url.pathname === '/') return Response.redirect(new URL('/admin', request.url), 302);
-  const assets = ['/admin', '/admin.html', '/admin.js', '/jalali.js', '/grid.js', '/typography.css', '/style.css', '/ticket.css', '/logo.png', '/logo-white.svg', '/favicon.ico', '/favicon.png', '/favicon-32x32.png', '/favicon-16x16.png', '/apple-touch-icon.png', '/favicon.svg'];
+  const assets = ['/admin', '/admin.html', '/admin.js', '/finance.js', '/finance.css', '/jalali.js', '/grid.js', '/typography.css', '/style.css', '/ticket.css', '/logo.png', '/logo-white.svg', '/favicon.ico', '/favicon.png', '/favicon-32x32.png', '/favicon-16x16.png', '/apple-touch-icon.png', '/favicon.svg'];
   const lahzehFont = /^\/fonts\/lahzeh\/(Lahzeh-(?:Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)\.ttf)$/.exec(url.pathname);
   if (lahzehFont && env.WEB_FONTS) {
     const font = await env.WEB_FONTS.get(lahzehFont[1], { type: 'arrayBuffer', cacheTtl: 86400 });

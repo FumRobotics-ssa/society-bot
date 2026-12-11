@@ -44,6 +44,14 @@ SUPPORT_FIELDS = {
 FIELDS = {**BEFORE_SUPPORT_FIELDS, **SUPPORT_FIELDS}
 TEAM_FIELDS = {"team_registrations": "id event_id captain_id order_id name members_json members_ready document_file_id document_name document_prompt_id updated_at"}
 ALL_FIELDS = {**FIELDS, **TEAM_FIELDS}
+FINANCE_FIELDS = {
+    "finance_accounts": "id name kind active created_at created_by",
+    "finance_order_cash": "order_id account_id received_at actual_amount_toman reference note verified_at verified_by matched_at matched_by revision updated_at updated_by",
+    "finance_entries": "id kind amount_toman account_id to_account_id event_id order_id reverses_id category booked_at reference note created_at created_by",
+    "finance_event_outcomes": "event_id outcome note revision updated_at updated_by",
+    "finance_audit": "id actor_id action target_id before_json after_json created_at",
+}
+ALL_WITH_FINANCE_FIELDS = {**ALL_FIELDS, **FINANCE_FIELDS}
 OLD_TICKET_FIELDS = set(BASE_FIELDS["tickets"].split()) - {"checkin_code"}
 OLD_EVENT_FIELDS = set(BASE_FIELDS["events"].split()) - {"pricing_mode", "fum_student_price", "poster_url"}
 PRE_POSTER_EVENT_FIELDS = set(BASE_FIELDS["events"].split()) - {"poster_url"}
@@ -62,7 +70,7 @@ def validate_snapshot(snapshot, include_admins=False):
     if set(snapshot) - {"format", "version", "created_at", "tables"}:
         raise ValueError("Unknown top level snapshot fields")
     tables = snapshot.get("tables")
-    if not isinstance(tables, dict) or set(tables) not in (set(BASE_FIELDS), set(HISTORICAL_FIELDS), set(BEFORE_SUPPORT_FIELDS), set(FIELDS), set(ALL_FIELDS)):
+    if not isinstance(tables, dict) or set(tables) not in (set(BASE_FIELDS), set(HISTORICAL_FIELDS), set(BEFORE_SUPPORT_FIELDS), set(FIELDS), set(ALL_FIELDS), set(ALL_WITH_FINANCE_FIELDS)):
         raise ValueError("Snapshot must contain exactly a supported set of backup tables")
     sql = legacy.empty_guard()
     checkin_codes = set()
@@ -73,10 +81,19 @@ def validate_snapshot(snapshot, include_admins=False):
         and re.fullmatch(r"\d{8}", str(row.get("checkin_code", "")))
         and not str(row["checkin_code"]).startswith("0")
     }
-    for table, columns in ALL_FIELDS.items():
+    for table, columns in ALL_WITH_FINANCE_FIELDS.items():
         rows = tables.get(table, [])
         if not isinstance(rows, list):
             raise ValueError("Expected a list of rows in table " + table)
+        if table == "finance_entries":
+            non_reversals = [r for r in rows if isinstance(r, dict) and r.get("kind") != "reversal"]
+            reversals = [r for r in rows if isinstance(r, dict) and r.get("kind") == "reversal"]
+            other = [r for r in rows if not isinstance(r, dict) or r.get("kind") not in {"income", "expense", "refund", "transfer", "reversal"}]
+            original_ids = {r.get("id") for r in non_reversals}
+            for rev in reversals:
+                if not rev.get("reverses_id") or rev.get("reverses_id") not in original_ids:
+                    raise ValueError("Finance reversal references missing original entry")
+            rows = non_reversals + reversals + other
         for row in rows:
             if table == "users" and isinstance(row, dict) and "full_name" not in row:
                 row = {**row, "full_name": ""}
@@ -126,6 +143,13 @@ def validate_snapshot(snapshot, include_admins=False):
                 legacy.positive(row["id"], "user ID")
                 if not isinstance(row["profile_json"], str) or not isinstance(json.loads(row["profile_json"]), dict):
                     raise ValueError("Invalid user profile JSON")
+            if table == "finance_accounts":
+                if row["id"] == 1:
+                    if row["name"] != "حساب مشخص نشده" or row["kind"] != "unknown" or row["active"] != 1 or row["created_by"] is not None:
+                        raise ValueError("System finance account row 1 does not match expected definition")
+                    continue
+                if row["kind"] not in {"bank", "cash"}:
+                    raise ValueError("Invalid finance account kind")
             # Validate excluded admin rows too, then deliberately omit their privileges.
             if table != "admins" or include_admins:
                 sql.append(legacy.insert(table, {column: row[column] for column in columns.split()}))
@@ -136,6 +160,8 @@ def validate_snapshot(snapshot, include_admins=False):
         for migration in sorted((ROOT / "migrations").glob("*.sql")):
             check.executescript(migration.read_text(encoding="utf8"))
         check.executescript(text)
+        if check.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("Snapshot failed SQLite integrity check")
         if check.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Snapshot contains broken foreign keys")
         if check.execute("""SELECT 1 FROM orders o LEFT JOIN team_registrations t ON t.order_id=o.id
