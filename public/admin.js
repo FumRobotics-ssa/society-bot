@@ -52,6 +52,50 @@ const yes = (value) => value === true || value === 1 || value === '1';
 
 const desktopTableMQ = window.matchMedia('(min-width: 1024px)');
 const mobileNavMQ = window.matchMedia('(max-width: 900px)');
+const reducedMotionMQ = window.matchMedia('(prefers-reduced-motion: reduce)');
+const scrollBehaviour = () => (reducedMotionMQ.matches ? 'auto' : 'smooth');
+
+let revealObserver = null;
+
+function revealNow(node) {
+  node.setAttribute('data-scroll-reveal', 'revealed');
+}
+
+function setupOverviewScrollReveal() {
+  const targets = document.querySelectorAll('#view-overview [data-scroll-reveal]');
+  if (!targets.length) return;
+  if (reducedMotionMQ.matches || !('IntersectionObserver' in window)) {
+    targets.forEach(revealNow);
+    return;
+  }
+  if (!revealObserver) {
+    revealObserver = new IntersectionObserver((entries, obs) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        revealNow(entry.target);
+        obs.unobserve(entry.target);
+      }
+    }, { threshold: 0.15 });
+  }
+  targets.forEach((node) => {
+    if (node.dataset.revealBound === '1') return;
+    node.dataset.revealBound = '1';
+    const rect = node.getBoundingClientRect();
+    if (rect.top <= window.innerHeight * 0.92) {
+      revealNow(node);
+    } else {
+      node.setAttribute('data-scroll-reveal', 'pending');
+      revealObserver.observe(node);
+    }
+  });
+}
+
+reducedMotionMQ.addEventListener('change', () => {
+  if (reducedMotionMQ.matches) {
+    revealObserver?.disconnect();
+    document.querySelectorAll('[data-scroll-reveal]').forEach(revealNow);
+  }
+});
 
 let toastTimer;
 let userSearchTimer;
@@ -755,6 +799,16 @@ async function showOverview(snapshot, signal) {
   } else {
     $('overview-events').replaceChildren(...state.events.slice(0, 6).map((event) => eventCard(event, false)));
   }
+
+  const queueBox = $('overview-queue-health');
+  if (queueBox) {
+    const failedIn = Number(data.failed_inbox || 0);
+    const failedOut = Number(data.failed_outbox || 0);
+    queueBox.textContent = (failedIn + failedOut) === 0
+      ? 'صف‌های پردازش ورودی و ارسال پیام بدون خطا و آمادهٔ کارند.'
+      : `تعداد پیام ناموفق در صف: ${number(failedIn)} ورودی · ${number(failedOut)} خروجی`;
+  }
+  setupOverviewScrollReveal();
 }
 
 function showEvents() {
@@ -844,7 +898,7 @@ function editEvent(event = null, { copy = false, trigger = null } = {}) {
   toggleQuestionFields();
   form.dataset.questionFields = JSON.stringify(readQuestionFields());
   form.hidden = false;
-  form.scrollIntoView({ behavior: 'auto', block: 'start' });
+  form.scrollIntoView({ behavior: scrollBehaviour(), block: 'start' });
   form.elements.namedItem('name').focus();
 }
 
@@ -877,7 +931,7 @@ function showPlaces() {
         const form = $('place-form');
         ['id', 'name', 'capacity', 'address', 'map_url'].forEach((key) => { form.elements.namedItem(key).value = place[key] ?? ''; });
         $('place-form-title').textContent = 'ویرایش مکان';
-        form.scrollIntoView({ behavior: 'auto' });
+        form.scrollIntoView({ behavior: scrollBehaviour(), block: 'start' });
         form.elements.namedItem('name').focus();
       }, 'button secondary small', `ویرایش مکان ${place.name}`),
       button('حذف', async () => {
@@ -1725,7 +1779,15 @@ async function navigate(view, { focusTitle = true } = {}) {
   stopCamera();
   state.view = view;
   setMobileNavOpen(false);
-  document.querySelectorAll('[data-panel]').forEach((panel) => { panel.hidden = panel.dataset.panel !== view; });
+  document.querySelectorAll('[data-panel]').forEach((panel) => {
+    const match = panel.dataset.panel === view;
+    panel.classList.remove('panel-enter');
+    panel.hidden = !match;
+    if (match && changed && !reducedMotionMQ.matches) {
+      void panel.offsetWidth;
+      panel.classList.add('panel-enter');
+    }
+  });
   document.querySelectorAll('[data-view]').forEach((item) => {
     const active = item.dataset.view === view;
     item.classList.toggle('active', active);

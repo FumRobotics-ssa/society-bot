@@ -1,31 +1,32 @@
 :root {
   --paper: #0F131A;
   --surface: #191919;
-  --ink: #F2F5FB;
-  --muted: #A4AFBF;
+  --ink: #FFFFFF;
+  --muted: #74A2F0;
   --primary: #0652DD;
   --primary-ink: #FFFFFF;
-  --secondary-ink: #9EB8FF;
-  --control-border: #66778F;
-  --focus-ring: #9EB8FF;
-  --line: #334054;
-  --nav-active-bg: #24344F;
+  --secondary-ink: #74A2F0;
+  --control-border: rgba(116, 162, 240, .65);
+  --focus-ring: #74A2F0;
+  --line: rgba(116, 162, 240, .33);
+  --nav-active-bg: rgba(6, 82, 221, .24);
+  --hover-blue: rgba(116, 162, 240, .14);
 
   /* Compatibility aliases for shared components (e.g. finance.css) */
   --white: #FFFFFF;
   --green: var(--primary);
-  --green-light: #192D24;
-  --yellow: #F8CC76;
-  --danger: #FF9F9F;
+  --green-light: #13291F;
+  --yellow: #FFC247;
+  --danger: #FF536D;
   --shadow: 0 8px 32px #0F131A99;
 
-  /* Semantic badge tokens */
-  --badge-ok-ink: #8CE1AF;
-  --badge-ok-bg: #192D24;
-  --badge-warn-ink: #F8CC76;
+  /* Semantic status tokens */
+  --badge-ok-ink: #36E68A;
+  --badge-ok-bg: #13291F;
+  --badge-warn-ink: #FFC247;
   --badge-warn-bg: #2E2517;
-  --badge-err-ink: #FF9F9F;
-  --badge-err-bg: #321D22;
+  --badge-err-ink: #FF536D;
+  --badge-err-bg: #301B24;
   --badge-muted-ink: #A4AFBF;
   --badge-muted-bg: #252A33;
 
@@ -53,18 +54,32 @@ body {
   line-height: 1.65;
 }
 
-/* Subtle static engineering grid; no pointer-tracking script on /admin. */
-body::before {
+/* Continuous 44x44 engineering grid with pointer-following light spot on fine hover pointers. */
+body::before,
+body::after {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
   background-size: 44px 44px;
+}
+
+body::before {
   background-image:
-    linear-gradient(to right, #74a2f024 1px, transparent 1px),
-    linear-gradient(to bottom, #74a2f024 1px, transparent 1px);
-  opacity: .14;
+    linear-gradient(to right, #74a2f01a 1px, transparent 1px),
+    linear-gradient(to bottom, #74a2f01a 1px, transparent 1px);
+  opacity: .36;
+}
+
+body::after {
+  background-image:
+    linear-gradient(to right, #74a2f080 1px, transparent 1px),
+    linear-gradient(to bottom, #74a2f080 1px, transparent 1px);
+  -webkit-mask-image: radial-gradient(circle 280px at var(--pointer-x, 50%) var(--pointer-y, 45%), #000 3%, transparent 100%);
+  mask-image: radial-gradient(circle 280px at var(--pointer-x, 50%) var(--pointer-y, 45%), #000 3%, transparent 100%);
+  opacity: var(--grid-opacity, 0);
+  transition: opacity 350ms ease;
 }
 
 .app,
@@ -73,9 +88,79 @@ body::before {
   z-index: 1;
 }
 
+@media (hover: none), (pointer: coarse) {
+  body::after {
+    opacity: 0 !important;
+    transition: none;
+  }
+}
+
+@keyframes panelEnter {
+  from {
+    opacity: .82;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dialogEnter {
+  from {
+    opacity: .9;
+    transform: scale(.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.panel-enter {
+  animation: panelEnter 180ms ease-out both;
+}
+
+dialog[open] {
+  animation: dialogEnter 160ms ease-out both;
+}
+
+[data-scroll-reveal] {
+  opacity: 1;
+  transform: none;
+}
+
+[data-scroll-reveal="pending"] {
+  opacity: .9;
+  transform: translateY(8px);
+}
+
+[data-scroll-reveal="revealed"] {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 200ms ease-out, transform 200ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  body::before {
-    opacity: 0;
+  body::after {
+    opacity: 0 !important;
+    transition: none !important;
+  }
+  .panel-enter,
+  dialog[open] {
+    animation: none !important;
+  }
+  [data-scroll-reveal="pending"],
+  [data-scroll-reveal="revealed"] {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .button:active:not(:disabled),
+  .text-button:active:not(:disabled),
+  .nav-button:active:not(:disabled),
+  button.stat-link:active:not(:disabled) {
+    transform: none !important;
   }
   *,
   *::before,
@@ -368,11 +453,16 @@ nav#nav {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.45;
+  transition: transform 120ms ease, background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
 .nav-button:hover {
-  background: var(--paper);
+  background: rgba(116, 162, 240, .10);
   color: var(--ink);
+}
+
+.nav-button:active:not(:disabled) {
+  transform: scale(.985);
 }
 
 .nav-button.active {
@@ -552,7 +642,7 @@ main {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: var(--primary);
+  background-color: var(--primary);
   color: var(--primary-ink);
   padding: 8px 16px;
   min-height: 38px;
@@ -563,10 +653,16 @@ main {
   font-weight: 600;
   line-height: 1.45;
   white-space: nowrap;
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
-.button:hover {
-  filter: brightness(1.08);
+.button:hover:not(:disabled) {
+  border-color: var(--secondary-ink);
+  background-image: linear-gradient(rgba(255, 255, 255, .08), rgba(255, 255, 255, .08));
+}
+
+.button:active:not(:disabled) {
+  transform: scale(.985);
 }
 
 .button.secondary {
@@ -575,9 +671,9 @@ main {
   border-color: var(--secondary-ink);
 }
 
-.button.secondary:hover {
-  background: #24344F66;
-  filter: none;
+.button.secondary:hover:not(:disabled) {
+  background: var(--hover-blue);
+  background-image: none;
 }
 
 .button.danger {
@@ -586,8 +682,9 @@ main {
   color: var(--badge-err-ink);
 }
 
-.button.danger:hover {
-  filter: brightness(1.08);
+.button.danger:hover:not(:disabled) {
+  background: rgba(255, 83, 109, .18);
+  background-image: none;
 }
 
 .button.small {
@@ -607,10 +704,15 @@ main {
   text-align: right;
   display: inline-flex;
   align-items: center;
+  transition: transform 120ms ease, color 150ms ease;
 }
 
 .text-button:hover {
   text-decoration: underline;
+}
+
+.text-button:active:not(:disabled) {
+  transform: scale(.985);
 }
 
 .receipt-link {
@@ -685,7 +787,7 @@ select {
   appearance: none;
   -webkit-appearance: none;
   padding-left: 36px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%239EB8FF' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%2374A2F0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: left 12px center;
   background-size: 12px 8px;
@@ -866,12 +968,41 @@ form > label {
 button.stat-link {
   cursor: pointer;
   border-color: var(--control-border);
-  transition: border-color .15s ease, background-color .15s ease;
+  transition: transform 120ms ease, border-color 150ms ease, background-color 150ms ease;
 }
 
 button.stat-link:hover {
   border-color: var(--secondary-ink);
-  background: #202530;
+  background: var(--hover-blue);
+}
+
+button.stat-link:active:not(:disabled) {
+  transform: scale(.985);
+}
+
+.overview-supplementary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.overview-info-card {
+  padding: 18px 20px;
+}
+
+.overview-info-card h3 {
+  margin-bottom: 6px;
+}
+
+.overview-info-card p:last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 700px) {
+  .overview-supplementary {
+    grid-template-columns: 1fr;
+  }
 }
 
 .stat .value {
@@ -1120,7 +1251,7 @@ tbody tr:last-child td {
 }
 
 tr:hover td {
-  background: #141923;
+  background: rgba(116, 162, 240, .06);
 }
 
 td.wrap,
@@ -1617,8 +1748,8 @@ td.wrap,
 }
 
 .jalali-day:hover {
-  background: #24344F;
-  border-color: var(--control-border);
+  background: var(--hover-blue);
+  border-color: var(--secondary-ink);
 }
 
 .jalali-day.today {
@@ -1857,8 +1988,11 @@ td.wrap,
   color: var(--secondary-ink);
 }
 
+.scan-result.success h2,
 .scan-result.success .scan-symbol { color: var(--badge-ok-ink); }
+.scan-result.warn h2,
 .scan-result.warn .scan-symbol { color: var(--badge-warn-ink); }
+.scan-result.failure h2,
 .scan-result.failure .scan-symbol { color: var(--badge-err-ink); }
 
 .scan-result h2 {
