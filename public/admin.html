@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/finance.css">
   <script type="module" src="/admin.js"></script>
+  <script src="/grid.js" defer></script>
 </head>
 <body>
   <a id="skip-link" class="skip" href="#login">رفتن به محتوا</a>
@@ -68,6 +69,16 @@
         <div id="stats" class="stats"></div>
         <div class="section-heading"><h2>رویدادهای شما</h2><button type="button" class="text-button" data-go="events">مدیریت رویدادها</button></div>
         <div id="overview-events" class="event-grid"></div>
+        <div class="overview-supplementary">
+          <article class="panel overview-info-card" data-scroll-reveal>
+            <h3>وضعیت صف و پردازش پیام‌ها</h3>
+            <p id="overview-queue-health" class="muted">در حال بررسی وضعیت صف‌ها…</p>
+          </article>
+          <article class="panel overview-info-card" data-scroll-reveal>
+            <h3>یادآوری کارهای روزانه</h3>
+            <p class="muted">پیش از تأیید هر رسید، مبلغ و شمارهٔ سفارش را با حساب مقصد تطبیق دهید. برای پذیرش در محل، اسکن QR یا کد ۸ رقمی بلیت کافی است.</p>
+          </article>
+        </div>
       </section>
 
       <section id="view-events" data-panel="events" hidden>

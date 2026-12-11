@@ -39,12 +39,17 @@
   min-height: 38px;
   font-size: 13px;
   font-weight: 600;
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .fin-tab:hover {
-  background: var(--paper);
+  background: var(--hover-blue);
   color: var(--ink);
   border-color: var(--secondary-ink);
+}
+
+.fin-tab:active:not(:disabled) {
+  transform: scale(.985);
 }
 
 .fin-tab.active {
@@ -154,12 +159,12 @@
 .fin-swatch-out {
   background: repeating-linear-gradient(
     -45deg,
-    #9EB8FF,
-    #9EB8FF 3px,
+    #74A2F0,
+    #74A2F0 3px,
     #0F131A 3px,
     #0F131A 6px
   );
-  border-color: #9EB8FF;
+  border-color: #74A2F0;
 }
 
 .fin-chart-wrap {
@@ -204,7 +209,7 @@
 
 .fin-bar-out {
   fill: url(#fin-outflow-hatch);
-  stroke: #9EB8FF;
+  stroke: #74A2F0;
   stroke-width: 1;
 }
 

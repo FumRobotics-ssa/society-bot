@@ -341,7 +341,7 @@ function renderChart(trend) {
   patLine.setAttribute('y1', '0');
   patLine.setAttribute('x2', '0');
   patLine.setAttribute('y2', '6');
-  patLine.setAttribute('stroke', '#9EB8FF');
+  patLine.setAttribute('stroke', '#74A2F0');
   patLine.setAttribute('stroke-width', '3');
   pattern.append(patBg, patLine);
   defs.append(pattern);
