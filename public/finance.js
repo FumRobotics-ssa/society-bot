@@ -341,7 +341,7 @@ function renderChart(trend) {
   patLine.setAttribute('y1', '0');
   patLine.setAttribute('x2', '0');
   patLine.setAttribute('y2', '6');
-  patLine.setAttribute('stroke', '#74a2f0');
+  patLine.setAttribute('stroke', '#9EB8FF');
   patLine.setAttribute('stroke-width', '3');
   pattern.append(patBg, patLine);
   defs.append(pattern);
@@ -625,7 +625,8 @@ function renderEventSection(containerId, pagerId, cursorKey, items, emptyTitle) 
   for (const ev of items) {
     const card = el('article', null, 'fin-mobile-card');
     const statusText = ev.display_status ? (EVENT_STATUS_NAMES[ev.display_status] || ev.display_status) : 'عمومی';
-    card.append(el('strong', ev.event_name), el('span', statusText, 'badge'));
+    const statusCls = 'badge' + (ev.display_status === 'cancelled' ? ' error' : ev.display_status === 'past_unrecorded' ? ' warn' : '');
+    card.append(el('strong', ev.event_name), el('span', statusText, statusCls));
     const dl = el('dl', null, 'fin-mobile-card-meta');
     const pairs = [
       ['خالص دوره', formatToman(ev.net_toman)],

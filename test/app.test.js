@@ -153,6 +153,28 @@ test('team roster and seat accounting roll back together when capacity is full',
   assert.equal((await store.getEvent(event.id)).remaining, 0);
 });
 
+test('Peyda routes serve only the configured font weights with GET/HEAD and fallback to local assets', async t => {
+  const { db, env, request } = fixture();
+  t.after(() => db.close());
+  const bytes = Uint8Array.of(0, 1, 0, 0);
+  const get = t.mock.fn(async key => key === 'Peyda-Regular.ttf' ? bytes.buffer : null);
+  env.WEB_FONTS = { get };
+  const path = '/fonts/peyda/Peyda-Regular.ttf';
+  const font = await request(path);
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get('Content-Type'), 'font/ttf');
+  assert.equal(font.headers.get('Cache-Control'), 'public, max-age=86400');
+  assert.deepEqual(new Uint8Array(await font.arrayBuffer()), bytes);
+  const head = await request(path, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Type'), 'font/ttf');
+  assert.equal(head.headers.get('Content-Length'), '4');
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal((await request('/fonts/peyda/Peyda-Unknown.ttf')).status, 404);
+  assert.equal(get.mock.calls.length, 2);
+  assert.equal(await (await request('/fonts/peyda/Peyda-Bold.ttf')).text(), 'asset');
+});
+
 test('Lahzeh routes serve only the configured font weights and preserve local assets', async t => {
   const { db, env, request } = fixture();
   t.after(() => db.close());

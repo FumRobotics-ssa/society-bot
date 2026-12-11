@@ -433,13 +433,15 @@ async function route(request, env, ctx) {
   if (url.pathname === '/') return Response.redirect(new URL('/admin', request.url), 302);
   const assets = ['/admin', '/admin.html', '/admin.js', '/finance.js', '/finance.css', '/jalali.js', '/grid.js', '/typography.css', '/style.css', '/ticket.css', '/logo.png', '/logo-white.svg', '/favicon.ico', '/favicon.png', '/favicon-32x32.png', '/favicon-16x16.png', '/apple-touch-icon.png', '/favicon.svg'];
   const lahzehFont = /^\/fonts\/lahzeh\/(Lahzeh-(?:Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)\.ttf)$/.exec(url.pathname);
-  if (lahzehFont && env.WEB_FONTS) {
-    const font = await env.WEB_FONTS.get(lahzehFont[1], { type: 'arrayBuffer', cacheTtl: 86400 });
+  const peydaFont = /^\/fonts\/peyda\/(Peyda-(?:Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)\.ttf)$/.exec(url.pathname);
+  const kvFont = lahzehFont || peydaFont;
+  if (kvFont && env.WEB_FONTS) {
+    const font = await env.WEB_FONTS.get(kvFont[1], { type: 'arrayBuffer', cacheTtl: 86400 });
     if (font) return new Response(request.method === 'HEAD' ? null : font, { headers: {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!lahzehFont && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

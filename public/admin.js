@@ -1,20 +1,64 @@
 import { formatEventSchedule, formatJalaliDate, jalaliFirstWeekday, jalaliMonthLength, jalaliMonths, jalaliTimeToIso, latinNumber, parseJalaliDate, persianNumber, tehranDateTime } from './jalali.js';
-import { clearFinance, initFinance, loadFinance, openFinanceOrder } from './finance.js';
 
 /* Admin credentials live only in an HttpOnly server session; no persistent browser tokens. */
 const $ = (id) => document.getElementById(id);
-const state = { me: null, view: 'overview', events: [], audienceEvents: [], places: [], camera: null, timer: null, loading: 0, focusedOrderId: null, pages: { orders: 0, tickets: 0, users: 0, support: 0, broadcast: 0, abuseBlocks: 0 } };
-const broadcast = { eventKeys: new Set(), users: new Map(), preview: null, request: null };
+
+const VIEW_CATALOGS = {
+  overview: ['events', 'places'],
+  events: ['events', 'places'],
+  places: ['places'],
+  orders: ['events'],
+  tickets: ['events'],
+  users: ['audienceEvents'],
+  broadcast: ['audienceEvents'],
+  finance: [],
+  support: [],
+  checkin: [],
+  admins: [],
+  settings: [],
+};
+
+const catalogCache = {
+  events: { data: null, promise: null, version: 0 },
+  audienceEvents: { data: null, promise: null, version: 0 },
+  places: { data: null, promise: null, version: 0 },
+};
+
+const state = {
+  me: null,
+  view: 'overview',
+  events: [],
+  audienceEvents: [],
+  places: [],
+  ordersData: null,
+  ticketsData: null,
+  camera: null,
+  timer: null,
+  loading: 0,
+  loadAbort: null,
+  focusedOrderId: null,
+  pages: { orders: 0, tickets: 0, users: 0, support: 0, broadcast: 0, abuseBlocks: 0 },
+};
+
+const broadcast = { eventKeys: new Set(), users: new Map(), preview: null, hadPreview: false, request: null };
 const titles = { overview: 'نمای کلی', events: 'رویدادها', places: 'مکان‌ها', orders: 'بررسی پرداخت‌ها', finance: 'امور مالی', support: 'تیکت‌های پشتیبانی', tickets: 'بلیت‌ها', checkin: 'ثبت ورود', users: 'شرکت‌کنندگان', broadcast: 'پیام‌رسانی', admins: 'مدیران', settings: 'داده‌ها و پشتیبان' };
 const supportStatuses = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ کاربر', closed: 'بسته' };
-const statusNames = { pending: 'در انتظار بررسی', pending_payment: 'در انتظار پرداخت', reserved: 'رزروشده', confirmed: 'تأییدشده', completed: 'تکمیل‌شده', paid: 'پرداخت‌شده', approved: 'تأییدشده', rejected: 'ردشده', cancelled: 'لغوشده', expired: 'منقضی‌شده', attended: 'واردشده', issued: 'صادرشده', valid: 'معتبر', active: 'فعال' };
+const statusNames = { pending: 'در انتظار بررسی', pending_payment: 'در انتظار پرداخت', reserved: 'رزروشده', confirmed: 'تأییدشده', completed: 'تکمیل‌شده', paid: 'پرداخت‌شده', approved: 'تأییدشده', rejected: 'ردشده', cancelled: 'لغوشده', expired: 'منقضی‌شده', attended: 'ورود ثبت‌شده', issued: 'صادرشده', valid: 'معتبر', active: 'فعال' };
 const roleNames = { owner: 'مالک', admin: 'مدیر', checkin: 'مسئول پذیرش' };
 const faNumber = new Intl.NumberFormat('fa-IR');
 const number = (value) => faNumber.format(Number(value) || 0);
 const array = (value, key) => Array.isArray(value) ? value : (value?.[key] || value?.items || value?.data || []);
 const yes = (value) => value === true || value === 1 || value === '1';
+
+const desktopTableMQ = window.matchMedia('(min-width: 1024px)');
+const mobileNavMQ = window.matchMedia('(max-width: 900px)');
+
 let toastTimer;
 let userSearchTimer;
+let eventFormTrigger = null;
+let supportOpener = null;
+let financeModule = null;
+let financeModulePromise = null;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -22,38 +66,57 @@ function el(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
+
+function ltr(text, className = 'mono') {
+  const node = el('bdi', text, className);
+  node.dir = 'ltr';
+  return node;
+}
+
 function toast(message) {
   $('toast').textContent = message;
   $('toast').hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000);
 }
-function empty(container, title, message = '') {
+
+function empty(container, title, message = '', actionButton = null) {
   const box = el('div', null, 'empty');
   box.append(el('strong', title), el('span', message));
+  if (actionButton) box.append(actionButton);
   container.replaceChildren(box);
 }
-function badge(status) {
+
+function badge(status, labelOverride = null) {
   let style = 'badge';
-  if (['pending', 'pending_payment', 'reserved'].includes(status)) style += ' warn';
-  if (['rejected', 'cancelled'].includes(status)) style += ' error';
-  if (status === 'expired') style += ' muted';
-  return el('span', statusNames[status] || status || '—', style);
+  if (['pending', 'pending_payment', 'reserved', 'new', 'in_review', 'waiting_user'].includes(status)) style += ' warn';
+  else if (['rejected', 'cancelled', 'expired', 'closed', 'failed'].includes(status)) style += ' error';
+  else if (['issued', 'muted', 'inactive'].includes(status)) style += ' muted';
+  const text = labelOverride ?? (statusNames[status] || supportStatuses[status] || status || '—');
+  return el('span', text, style);
 }
+
 function date(value) {
   if (!value) return 'زمان تعیین نشده';
   const d = new Date(typeof value === 'number' && value < 100000000000 ? value * 1000 : value);
   return Number.isNaN(d.getTime()) ? String(value) : new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: 'Asia/Tehran', dateStyle: 'medium', timeStyle: 'short' }).format(d);
 }
+
 function ticketCode(value) {
   const code = String(value || '');
   return /^\d{8}$/.test(code) ? code : '';
 }
+
 const calendar = { year: 0, month: 0, day: 1 };
-let dateInput, timeInput;
+let dateInput;
+let dateTrigger;
+let timeInput;
+let timeTrigger;
+
 function selectedJalaliDate(input) {
   try { return parseJalaliDate(input.value); } catch { return null; }
 }
+
 function syncJalaliSelects() {
   const currentYear = tehranDateTime().year;
   const firstYear = Math.max(1200, currentYear - 20);
@@ -75,6 +138,7 @@ function syncJalaliSelects() {
   $('jalali-month').value = String(calendar.month);
   $('jalali-day').value = String(calendar.day);
 }
+
 function renderJalaliCalendar(focusDay = null) {
   if (focusDay !== null) calendar.day = focusDay;
   const { year, month } = calendar;
@@ -98,12 +162,13 @@ function renderJalaliCalendar(focusDay = null) {
   while (days.children.length < 42) days.append(el('span', null, 'jalali-empty'));
   if (focusDay) days.querySelector(`[data-day="${focusDay}"]`)?.focus();
 }
+
 function chooseJalaliDate(day) {
   dateInput.value = formatJalaliDate({ year: calendar.year, month: calendar.month, day });
   dateInput.dispatchEvent(new Event('change', { bubbles: true }));
   $('jalali-dialog').close();
-  dateInput.focus();
 }
+
 function shiftJalaliMonth(amount, focusDay = calendar.day) {
   const index = calendar.year * 12 + calendar.month - 1 + amount;
   const year = Math.floor(index / 12), month = index - year * 12 + 1;
@@ -111,8 +176,10 @@ function shiftJalaliMonth(amount, focusDay = calendar.day) {
   calendar.year = year; calendar.month = month; calendar.day = focusDay;
   renderJalaliCalendar(Math.min(focusDay, jalaliMonthLength(year, month)));
 }
-function openJalaliCalendar(input) {
+
+function openJalaliCalendar(input, trigger = null) {
   dateInput = input;
+  dateTrigger = trigger || document.activeElement;
   const startDate = input.id === 'event-end-date' ? selectedJalaliDate($('event-jalali-date')) : null;
   const selected = selectedJalaliDate(input) || startDate || tehranDateTime();
   calendar.year = selected.year; calendar.month = selected.month; calendar.day = selected.day;
@@ -120,8 +187,10 @@ function openJalaliCalendar(input) {
   $('jalali-dialog').showModal();
   $('jalali-days').querySelector(`[data-day="${selected.day}"]`)?.focus();
 }
-function openTimePicker(input) {
+
+function openTimePicker(input, trigger = null) {
   timeInput = input;
+  timeTrigger = trigger || document.activeElement;
   const label = input.dataset.pickerLabel || 'ساعت';
   $('time-dialog-title').textContent = `انتخاب ${label}`;
   $('time-hour').setAttribute('aria-label', label);
@@ -139,66 +208,120 @@ function openTimePicker(input) {
   $('time-minute').value = String(selectedMinute).padStart(2, '0');
   $('time-dialog').showModal();
 }
+
 function chooseTime() {
   timeInput.value = persianNumber(`${$('time-hour').value}:${$('time-minute').value}`);
   timeInput.dispatchEvent(new Event('change', { bubbles: true }));
   $('time-dialog').close();
-  timeInput.focus();
 }
+
 function connectPicker(field, buttonId, open) {
   const input = $(field);
-  const show = () => open(input);
-  $(buttonId).addEventListener('click', show);
-  input.addEventListener('click', show);
-  input.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    show();
-  });
+  const btn = $(buttonId);
+  btn.addEventListener('click', () => open(input, btn));
+  input.addEventListener('click', () => open(input, btn));
 }
+
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (options.body !== undefined) headers.set('Content-Type', 'application/json');
-  const response = await fetch(path, { ...options, headers, credentials: 'same-origin', cache: 'no-store', body: options.body !== undefined ? JSON.stringify(options.body) : undefined });
+  const method = (options.method || 'GET').toUpperCase();
+  const signal = method === 'GET' ? options.signal : undefined;
+  const response = await fetch(path, {
+    ...options,
+    method,
+    signal,
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
   let data;
   try { data = await response.json(); } catch { data = {}; }
   if (!response.ok) {
-    if (response.status === 401 && !path.endsWith('/session')) showLogin('نشست شما تمام شده است یک لینک ورود جدید از ربات بگیرید');
+    if (response.status === 401 && !path.endsWith('/session')) {
+      invalidateAllCaches();
+      showLogin('نشست شما تمام شده است؛ یک لینک ورود جدید از ربات بگیرید');
+    }
     const detail = typeof data.error === 'string' ? data.error : data.error?.message || data.message;
-    throw new Error(detail || (response.status === 429 ? 'تعداد درخواست‌ها زیاد است کمی بعد دوباره تلاش کنید' : 'انجام درخواست ممکن نشد'));
+    throw new Error(detail || (response.status === 429 ? 'تعداد درخواست‌ها زیاد است؛ کمی بعد دوباره تلاش کنید' : 'انجام درخواست ممکن نشد'));
   }
   return data;
 }
-async function action(button, task) {
-  if (button?.disabled) return;
-  if (button) {
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
+
+async function action(btn, task) {
+  if (btn?.disabled) return;
+  let origLabel = null;
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    if (btn.childElementCount === 0 && btn.textContent) {
+      origLabel = btn.textContent;
+      if (!btn.getAttribute('aria-label')) btn.dataset.tempAria = origLabel;
+      if (!btn.getAttribute('aria-label')) btn.setAttribute('aria-label', origLabel);
+      btn.textContent = 'در حال انجام…';
+    }
   }
   try { await task(); } catch (error) { toast(error.message || 'خطایی رخ داد'); }
   finally {
-    if (button) {
-      button.removeAttribute('aria-busy');
-      button.disabled = false;
+    if (btn) {
+      btn.removeAttribute('aria-busy');
+      btn.disabled = false;
+      if (origLabel !== null) btn.textContent = origLabel;
+      if (btn.dataset.tempAria) {
+        btn.removeAttribute('aria-label');
+        delete btn.dataset.tempAria;
+      }
     }
   }
 }
-function button(label, handler, classes = 'button secondary small') {
+
+function button(label, handler, classes = 'button secondary small', ariaLabel = null) {
   const node = el('button', label, classes);
   node.type = 'button';
+  if (ariaLabel) node.setAttribute('aria-label', ariaLabel);
   node.addEventListener('click', () => action(node, handler));
   return node;
 }
-function link(label, href, classes = 'button secondary small', newTab = false) {
+
+function link(label, href, classes = 'button secondary small', newTab = false, ariaLabel = null) {
   const node = el('a', label, classes);
   node.href = href;
+  if (ariaLabel) node.setAttribute('aria-label', ariaLabel);
   if (newTab) { node.target = '_blank'; node.rel = 'noopener noreferrer'; }
   return node;
 }
-function table(container, headings, rows) {
-  if (!rows.length) return empty(container, 'هنوز موردی ثبت نشده', 'با تغییر فیلترها می‌توانید موارد دیگر را ببینید');
+
+function table(container, headings, rows, options = {}) {
+  const {
+    caption = '',
+    emptyTitle = 'هنوز موردی ثبت نشده',
+    emptyMessage = 'با تغییر فیلترها می‌توانید موارد دیگر را ببینید',
+    hasFilters = false,
+    onClearFilters = null,
+    tableClass = '',
+    wrapRegionLabel = '',
+    wrapFocusable = false,
+    cellClasses = [],
+  } = options;
+
+  if (!rows.length) {
+    if (hasFilters && onClearFilters) {
+      return empty(container, 'موردی با این فیلترها پیدا نشد', 'برای دیدن همهٔ موارد می‌توانید فیلترها را پاک کنید', button('پاک کردن فیلترها', onClearFilters));
+    }
+    return empty(container, emptyTitle, emptyMessage);
+  }
+
   const wrap = el('div', null, 'table-wrap');
-  const t = el('table');
+  if (wrapFocusable) wrap.tabIndex = 0;
+  if (wrapRegionLabel) {
+    wrap.setAttribute('role', 'region');
+    wrap.setAttribute('aria-label', wrapRegionLabel);
+  }
+  const t = el('table', null, tableClass || null);
+  if (caption) {
+    t.append(el('caption', caption, 'sr-only'));
+  }
   const head = el('thead');
   const tr = el('tr');
   headings.forEach((heading) => { const th = el('th', heading); th.scope = 'col'; tr.append(th); });
@@ -206,25 +329,35 @@ function table(container, headings, rows) {
   const body = el('tbody');
   rows.forEach((values) => {
     const row = el('tr');
-    values.forEach((value) => { const cell = el('td'); if (value instanceof Node) cell.append(value); else cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value); row.append(cell); });
+    values.forEach((value, idx) => {
+      const cell = el('td', null, cellClasses[idx] || null);
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+      row.append(cell);
+    });
     body.append(row);
   });
-  t.append(head, body); wrap.append(t); container.replaceChildren(wrap);
+  t.append(head, body);
+  wrap.append(t);
+  container.replaceChildren(wrap);
 }
+
 function person(item) { return item.full_name || [item.first_name || item.user_first_name || item.name, item.last_name || item.user_last_name].filter(Boolean).join(' ') || item.user_id || 'کاربر'; }
 function eventName(item) { return item.event_name || state.events.find((event) => String(event.id) === String(item.event_id))?.name || 'رویداد'; }
 function userEventLabels(value) {
   const labels = String(value || '').split('، ').filter(Boolean);
   if (!labels.length) return '—';
   const list = el('div', null, 'user-event-labels');
-  labels.forEach((name) => list.append(el('span', name, 'badge')));
+  labels.forEach((name) => list.append(el('span', name, 'badge muted')));
   return list;
 }
+
 function query(path, params) {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => { if (value !== '' && value !== undefined && value !== null) search.set(key, value); });
   return path + (search.size ? '?' + search.toString() : '');
 }
+
 function fillFilters() {
   document.querySelectorAll('.event-filter').forEach((select) => {
     const previous = select.value;
@@ -258,16 +391,16 @@ function fillFilters() {
     if (previous === all.value || (participantsFilter && previous === 'no-event')) select.value = previous;
     else if (visibleEvents.some((event) => event.audience_key === previous)) select.value = previous;
   });
-  const select = $('event-place'); const old = select.value;
-  const option = el('option', 'بدون مکان مشخص'); option.value = '';
-  select.replaceChildren(option);
-  state.places.forEach((place) => { const item = el('option', place.name); item.value = place.id; select.append(item); });
-  select.value = old;
+  const select = $('event-place');
+  if (select) {
+    const old = select.value;
+    const option = el('option', 'بدون مکان مشخص'); option.value = '';
+    select.replaceChildren(option);
+    state.places.forEach((place) => { const item = el('option', place.name); item.value = place.id; select.append(item); });
+    if (state.places.some((p) => String(p.id) === old)) select.value = old;
+  }
 }
-async function catalogs() {
-  const [events, audienceEvents, places] = await Promise.all([allEvents(), allAudienceEvents(), api('/api/places')]);
-  state.events = events; state.audienceEvents = audienceEvents; state.places = array(places, 'places'); fillFilters();
-}
+
 async function allEvents() {
   const events = [];
   for (let offset = 0; ; offset += 200) {
@@ -276,6 +409,7 @@ async function allEvents() {
     if (page.length < 200) return events;
   }
 }
+
 async function allAudienceEvents() {
   const events = [];
   for (let offset = 0; ; offset += 200) {
@@ -284,23 +418,94 @@ async function allAudienceEvents() {
     if (page.length < 200) return events;
   }
 }
+
+async function fetchPlaces() {
+  return array(await api('/api/places'), 'places');
+}
+
+const CATALOG_FETCHERS = {
+  events: allEvents,
+  audienceEvents: allAudienceEvents,
+  places: fetchPlaces,
+};
+
+function getCatalog(name) {
+  const entry = catalogCache[name];
+  if (entry.data !== null) return Promise.resolve(entry.data);
+  if (entry.promise) return entry.promise;
+  const startedVersion = entry.version;
+  const promise = CATALOG_FETCHERS[name]().then((data) => {
+    if (entry.version === startedVersion) {
+      entry.data = data;
+      state[name] = data;
+      fillFilters();
+    }
+    return data;
+  }).finally(() => {
+    if (entry.promise === promise) entry.promise = null;
+  });
+  entry.promise = promise;
+  return promise;
+}
+
+function invalidateCatalogs(...names) {
+  for (const name of names) {
+    const entry = catalogCache[name];
+    if (!entry) continue;
+    entry.version += 1;
+    entry.data = null;
+    entry.promise = null;
+  }
+}
+
+function invalidateAllCaches() {
+  invalidateCatalogs('events', 'audienceEvents', 'places');
+  state.events = [];
+  state.audienceEvents = [];
+  state.places = [];
+  state.ordersData = null;
+  state.ticketsData = null;
+}
+
+async function ensureCatalogs(names) {
+  if (!names?.length) return;
+  await Promise.all(names.map((name) => getCatalog(name)));
+}
+
 function pager(container, key, count, loadPage = load) {
+  const pageIndex = state.pages[key] || 0;
+  if (pageIndex === 0 && count < 50) return;
   const row = el('div', null, 'pagination');
   const previous = button('صفحه قبل', async () => { state.pages[key] = Math.max(0, state.pages[key] - 1); await loadPage(); });
   const next = button('صفحه بعد', async () => { state.pages[key] += 1; await loadPage(); });
-  previous.disabled = state.pages[key] === 0;
+  previous.disabled = pageIndex === 0;
   next.disabled = count < 50;
-  row.append(previous, el('span', 'صفحه ' + number(state.pages[key] + 1), 'muted'), next);
+  row.append(previous, el('span', 'صفحه ' + number(pageIndex + 1), 'muted'), next);
   container.append(row);
 }
+
 function eventRegistrationStats(event) {
   const stats = el('div', null, 'event-registration-stats');
+  const cap = Number(event.capacity);
+  const occ = Number(event.occupied);
+  const rem = Number(event.remaining);
+  const validCapacity = Number.isFinite(cap) && cap > 0 && Number.isFinite(occ) && Number.isFinite(rem);
+
   const summary = el('div', null, 'event-capacity-summary');
-  summary.append(el('span', 'ظرفیت آزاد'), el('strong', `${number(event.remaining)} از ${number(event.capacity)} نفر`));
+  if (!validCapacity) {
+    summary.append(el('span', 'ظرفیت آزاد'), el('strong', 'ظرفیت در دسترس نیست'));
+    stats.append(summary);
+    return stats;
+  }
+
+  const clampedOcc = Math.min(cap, Math.max(0, occ));
+  const clampedRem = Math.min(cap, Math.max(0, rem));
+  summary.append(el('span', 'ظرفیت آزاد'), el('strong', `${number(clampedRem)} از ${number(cap)} نفر`));
 
   const meter = el('meter', null, 'event-capacity-meter');
-  meter.max = Number(event.capacity);
-  meter.value = Number(event.occupied);
+  meter.min = 0;
+  meter.max = cap;
+  meter.value = clampedOcc;
   meter.setAttribute('aria-label', 'ظرفیت اشغال‌شده');
 
   const metrics = el('dl', null, 'event-registration-metrics');
@@ -323,28 +528,67 @@ function eventRegistrationStats(event) {
   stats.append(summary, meter, metrics);
   return stats;
 }
+
 function eventCard(event, editable) {
   const card = el('article', null, 'event-card');
-  const top = el('div', null, 'card-top');
+  const head = el('div', null, 'event-card-head');
+
+  if (event.poster_url) {
+    const posterBox = el('div', null, 'event-card-poster-box');
+    const posterImg = el('img', null, 'event-card-poster-thumb');
+    posterImg.width = 96;
+    posterImg.height = 120;
+    posterImg.decoding = 'async';
+    posterImg.loading = 'lazy';
+    posterImg.alt = `پوستر ${event.name}`;
+    posterImg.src = event.poster_url.startsWith('data:') || /^https?:\/\//i.test(event.poster_url)
+      ? event.poster_url
+      : `/api/events/${event.id}/poster`;
+    posterImg.addEventListener('error', () => {
+      posterBox.replaceChildren(el('span', 'پوستر در دسترس نیست', 'event-card-poster-fallback'));
+    }, { once: true });
+    posterBox.append(posterImg);
+    head.append(posterBox);
+  }
+
+  const headBody = el('div', null, 'event-card-head-body');
+  headBody.append(el('h3', event.name));
+
   const prices = event.pricing_mode === 'differentiated'
     ? `عموم ${number(event.price)} تومان · فردوسی ${number(event.fum_student_price)} تومان`
     : yes(event.is_paid) && Number(event.price) > 0 ? number(event.price) + ' تومان' : 'رایگان';
   const registrationOpen = yes(event.registration_open);
   const registrationStatus = registrationOpen ? 'رزرو فعال' : yes(event.active) ? 'مهلت ثبت‌نام گذشته' : 'رزرو غیرفعال';
-  top.append(el('span', prices, 'muted'), el('span', registrationStatus, 'badge' + (registrationOpen ? '' : ' muted')));
-  card.append(top);
-  if (event.poster_url) {
-    const posterImg = el('img', null, 'event-card-poster-thumb');
-    posterImg.src = event.poster_url.startsWith('data:') || /^https?:\/\//i.test(event.poster_url)
-      ? event.poster_url
-      : `/api/events/${event.id}/poster`;
-    posterImg.alt = `پوستر ${event.name}`;
-    posterImg.loading = 'lazy';
-    card.append(posterImg);
+  const statusBadge = badge(registrationOpen ? 'active' : yes(event.active) ? 'expired' : 'inactive', registrationStatus);
+
+  const statusRow = el('div', null, 'event-card-status-row');
+  statusRow.append(statusBadge, el('span', prices, 'event-card-price'));
+  headBody.append(statusRow);
+  head.append(headBody);
+  card.append(head);
+
+  const descText = event.description || 'توضیحی برای این رویداد ثبت نشده';
+  const descWrap = el('div', null, 'event-desc-wrap');
+  const descP = el('p', descText, 'description' + (event.description ? ' is-clamped' : ''));
+  descWrap.append(descP);
+  if (event.description) {
+    const descId = `event-desc-${event.id}`;
+    descP.id = descId;
+    const toggleDesc = el('button', 'نمایش توضیحات', 'text-button');
+    toggleDesc.type = 'button';
+    toggleDesc.setAttribute('aria-expanded', 'false');
+    toggleDesc.setAttribute('aria-controls', descId);
+    toggleDesc.addEventListener('click', () => {
+      const expanded = descP.classList.toggle('is-clamped') === false;
+      toggleDesc.setAttribute('aria-expanded', String(expanded));
+      toggleDesc.textContent = expanded ? 'بستن توضیحات' : 'نمایش توضیحات';
+    });
+    descWrap.append(toggleDesc);
   }
-  card.append(el('h3', event.name), el('p', event.description || 'توضیحی برای این رویداد ثبت نشده', 'description'));
+  card.append(descWrap);
+
   const meta = el('div', null, 'event-meta');
-  const place = state.places.find((place) => String(place.id) === String(event.place_id));
+  const place = state.places.find((p) => String(p.id) === String(event.place_id));
   const fields = [
     ['زمان برگزاری', formatEventSchedule(event.starts_at, event.ends_at) || 'زمان تعیین نشده'],
     ['مکان', place?.name || event.place_name || 'تعیین نشده'],
@@ -352,17 +596,32 @@ function eventCard(event, editable) {
   ];
   if (event.registration_closes_at) fields.push(['مهلت ثبت‌نام', date(event.registration_closes_at)]);
   for (const [label, value] of fields) {
-    const cell = el('div', label); cell.append(el('strong', value)); meta.append(cell);
+    const cell = el('div', label);
+    cell.append(el('strong', value));
+    meta.append(cell);
   }
   card.append(meta, eventRegistrationStats(event));
+
   const actions = el('div', null, 'actions');
   if (editable) {
+    const editBtn = button('ویرایش', () => editEvent(event, { trigger: editBtn }), 'button small', `ویرایش رویداد ${event.name}`);
+    actions.append(editBtn);
+
+    if (yes(event.questions_enabled)) {
+      actions.append(button('بررسی پرسش‌ها', () => openEventQuestions(event), 'button secondary small', `بررسی پرسش‌های ${event.name}`));
+    }
+
+    const details = el('details', null, 'event-options');
+    const summary = el('summary', 'گزینه‌های رویداد');
+    summary.setAttribute('aria-label', `گزینه‌های رویداد ${event.name}`);
+    const menu = el('div', null, 'event-options-menu');
+
     const deadlinePassed = event.registration_closes_at != null && event.registration_closes_at <= Date.now() / 1000;
     const bookingAction = deadlinePassed ? 'باز کردن دوبارهٔ ثبت‌نام' : yes(event.active) ? 'توقف رزرو' : 'فعال کردن رزرو';
-    actions.append(button('ویرایش', () => editEvent(event)), button(bookingAction, async () => {
+    const toggleBtn = button(bookingAction, async () => {
       const activating = !yes(event.active);
       if (deadlinePassed || (activating && !event.starts_at)) {
-        editEvent(event);
+        editEvent(event, { trigger: toggleBtn });
         const form = $('event-form');
         form.dataset.requiresStart = 'true';
         form.dataset.reopening = String(deadlinePassed);
@@ -370,14 +629,36 @@ function eventCard(event, editable) {
         return;
       }
       await api('/api/events/' + encodeURIComponent(event.id), { method: 'PATCH', body: { active: activating } });
-      await load(); toast('وضعیت رزرو به‌روز شد');
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      toast('وضعیت رزرو به‌روز شد');
+    }, 'button secondary small');
+    const copyBtn = button('کپی به پیش‌نویس', () => editEvent(event, { copy: true, trigger: copyBtn }));
+    const deleteBtn = button('حذف', async () => {
+      if (!confirm('این رویداد حذف شود؟ سوابق سفارش‌ها باید در سرور حفظ شوند')) return;
+      await api('/api/events/' + encodeURIComponent(event.id), { method: 'DELETE' });
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      toast('رویداد حذف شد');
+    }, 'button danger small');
+
+    menu.append(toggleBtn, copyBtn, deleteBtn);
+    details.append(summary, menu);
+    actions.append(details);
+  } else {
+    actions.append(button('مشاهده بلیت‌ها', async () => {
+      $('tickets-event').value = event.id;
+      state.pages.tickets = 0;
+      await navigate('tickets');
     }));
-    actions.append(button('کپی به پیش‌نویس', () => editEvent(event, { copy: true })));
-    actions.append(button('حذف', async () => { if (!confirm('این رویداد حذف شود؟ سوابق سفارش‌ها باید در سرور حفظ شوند')) return; await api('/api/events/' + encodeURIComponent(event.id), { method: 'DELETE' }); await load(); toast('رویداد حذف شد'); }, 'button danger small'));
-  } else actions.append(button('مشاهده بلیت‌ها', async () => { await navigate('tickets'); $('tickets-event').value = event.id; await load(); }));
-  if (yes(event.questions_enabled)) actions.append(button('بررسی پرسش‌ها', () => openEventQuestions(event)));
-  card.append(actions); return card;
+    if (yes(event.questions_enabled)) {
+      actions.append(button('بررسی پرسش‌ها', () => openEventQuestions(event), 'button secondary small', `بررسی پرسش‌های ${event.name}`));
+    }
+  }
+  card.append(actions);
+  return card;
 }
+
 const QUESTION_PAGE_SIZE = 25;
 const questionApi = eventId => `/api/events/${encodeURIComponent(eventId)}/questions`;
 async function questionFeedback(task, success = '') {
@@ -409,13 +690,13 @@ function renderEventQuestions(eventId, page, offset, status) {
   if (cards.length) container.replaceChildren(...cards);
   else empty(container, status === 'approved' ? 'هنوز سؤالی تأیید نشده' : 'سؤالی در انتظار تأیید نیست');
   if (!offset && !page.has_more) return;
-  const pager = el('div', null, 'pagination');
+  const pagerRow = el('div', null, 'pagination');
   const previous = button('صفحه قبل', () => questionFeedback(() => loadEventQuestions(eventId, offset - QUESTION_PAGE_SIZE)));
   const next = button('صفحه بعد', () => questionFeedback(() => loadEventQuestions(eventId, offset + QUESTION_PAGE_SIZE)));
   previous.disabled = offset === 0;
   next.disabled = !page.has_more;
-  pager.append(previous, next);
-  container.append(pager);
+  pagerRow.append(previous, next);
+  container.append(pagerRow);
 }
 async function loadEventQuestions(eventId, offset = 0) {
   const status = $('questions-filter').value;
@@ -436,18 +717,55 @@ async function openEventQuestions(event) {
   dialog.showModal();
   await questionFeedback(() => loadEventQuestions(event.id));
 }
-async function showOverview() {
-  const stats = await api('/api/stats');
+
+async function showOverview(snapshot, signal) {
+  const [stats] = await Promise.all([
+    api('/api/stats', { signal }),
+    ensureCatalogs(['events', 'places']),
+  ]);
+  if (!isSnapshotCurrent(snapshot)) return;
   const data = stats.stats || stats;
-  $('stats').replaceChildren();
-  [['users', 'شرکت‌کننده'], ['events', 'رویداد'], ['tickets', 'بلیت صادرشده'], ['pending', 'پرداخت در انتظار']].forEach(([key, label]) => { const card = el('div', null, 'stat'); card.append(el('span', number(data[key] ?? (key === 'pending' ? data.pending_orders : 0)), 'value'), el('span', label, 'label')); $('stats').append(card); });
-  if (!state.events.length) empty($('overview-events'), 'اولین رویداد را بسازید', 'با ثبت یک رویداد می‌توانید رزرو بلیت را شروع کنید');
-  else $('overview-events').replaceChildren(...state.events.slice(0, 6).map((event) => eventCard(event, false)));
+
+  const statDefs = [
+    ['pending', 'پرداخت در انتظار', data.pending ?? data.pending_orders ?? 0, async () => {
+      $('order-status').value = 'pending';
+      $('orders-event').value = '';
+      state.pages.orders = 0;
+      await navigate('orders');
+    }],
+    ['tickets', 'بلیت صادرشده', data.tickets ?? 0, () => navigate('tickets')],
+    ['events', 'رویداد', data.events ?? 0, () => navigate('events')],
+    ['users', 'شرکت‌کننده', data.users ?? 0, () => navigate('users')],
+  ];
+
+  $('stats').replaceChildren(...statDefs.map(([, label, val, onClick]) => {
+    const card = el('button', null, 'stat stat-link');
+    card.type = 'button';
+    card.append(el('span', number(val), 'value'), el('span', label, 'label'));
+    card.addEventListener('click', onClick);
+    return card;
+  }));
+
+  if (!state.events.length) {
+    const createBtn = button('ساخت رویداد', async () => {
+      await navigate('events', { focusTitle: false });
+      editEvent(null, { trigger: $('new-event') });
+    }, 'button small');
+    empty($('overview-events'), 'اولین رویداد را بسازید', 'با ثبت یک رویداد می‌توانید رزرو بلیت را شروع کنید', createBtn);
+  } else {
+    $('overview-events').replaceChildren(...state.events.slice(0, 6).map((event) => eventCard(event, false)));
+  }
 }
+
 function showEvents() {
-  if (!state.events.length) empty($('events-list'), 'رویدادی ثبت نشده', 'با دکمه رویداد جدید شروع کنید');
-  else $('events-list').replaceChildren(...state.events.map((event) => eventCard(event, true)));
+  if (!state.events.length) {
+    const createBtn = button('ساخت رویداد', () => editEvent(null, { trigger: $('new-event') }), 'button small');
+    empty($('events-list'), 'رویدادی ثبت نشده', 'با دکمه رویداد جدید شروع کنید', createBtn);
+  } else {
+    $('events-list').replaceChildren(...state.events.map((event) => eventCard(event, true)));
+  }
 }
+
 function readQuestionFields() {
   return {
     enabled: $('questions-enabled').checked,
@@ -464,8 +782,30 @@ function fillDateTime(dateId, timeId, value) {
   $(dateId).value = local ? formatJalaliDate(local) : '';
   $(timeId).value = local ? persianNumber(`${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`) : '';
 }
-function editEvent(event = null, { copy = false } = {}) {
-  const form = $('event-form'); form.reset();
+
+function clearEventFormErrors() {
+  for (const id of ['event-form-error', 'event-schedule-error', 'event-price-error', 'event-questions-error']) {
+    const box = $(id);
+    box.textContent = '';
+    box.hidden = true;
+  }
+  $('event-form').querySelectorAll('[aria-invalid]').forEach((node) => node.removeAttribute('aria-invalid'));
+}
+
+function closeEventForm() {
+  const form = $('event-form');
+  form.hidden = true;
+  clearEventFormErrors();
+  if (eventFormTrigger && document.contains(eventFormTrigger)) eventFormTrigger.focus();
+  else $('new-event').focus();
+  eventFormTrigger = null;
+}
+
+function editEvent(event = null, { copy = false, trigger = null } = {}) {
+  eventFormTrigger = trigger || document.activeElement;
+  const form = $('event-form');
+  form.reset();
+  clearEventFormErrors();
   form.elements.namedItem('id').value = copy ? '' : event?.id || '';
   $('event-form-title').textContent = copy ? 'پیش‌نویس رویداد جدید' : event ? 'ویرایش رویداد' : 'رویداد جدید';
   ['name', 'description', 'place_id', 'capacity', 'max_per_user', 'price', 'payment_instructions'].forEach((key) => { form.elements.namedItem(key).value = event?.[key] ?? (key === 'max_per_user' ? 1 : key === 'price' ? 0 : ''); });
@@ -503,8 +843,11 @@ function editEvent(event = null, { copy = false } = {}) {
   $('questions-max').value = event?.questions_max ?? 3;
   toggleQuestionFields();
   form.dataset.questionFields = JSON.stringify(readQuestionFields());
-  form.hidden = false; form.scrollIntoView({ behavior: 'smooth', block: 'start' }); form.elements.namedItem('name').focus();
+  form.hidden = false;
+  form.scrollIntoView({ behavior: 'auto', block: 'start' });
+  form.elements.namedItem('name').focus();
 }
+
 function updateEventPricingFields() {
   const team = $('team-registration').checked;
   const form = $('event-form');
@@ -525,43 +868,225 @@ function updateEventPricingFields() {
   $('fixed-price-fields').querySelectorAll('input').forEach((input) => { input.disabled = differentiated; });
   $('differentiated-price-fields').querySelectorAll('input').forEach((input) => { input.disabled = !differentiated; });
 }
+
 function showPlaces() {
   table($('places-list'), ['مکان', 'نشانی', 'نشان', 'ظرفیت', 'مدیریت'], state.places.map((place) => {
     const actions = el('div', null, 'actions');
-    actions.append(button('ویرایش', () => { const form = $('place-form'); ['id', 'name', 'capacity', 'address', 'map_url'].forEach((key) => { form.elements.namedItem(key).value = place[key] ?? ''; }); $('place-form-title').textContent = 'ویرایش مکان'; form.scrollIntoView({ behavior: 'smooth' }); form.elements.namedItem('name').focus(); }), button('حذف', async () => { if (!confirm('این مکان حذف شود؟')) return; await api('/api/places/' + encodeURIComponent(place.id), { method: 'DELETE' }); await load(); }, 'button danger small'));
+    actions.append(
+      button('ویرایش', () => {
+        const form = $('place-form');
+        ['id', 'name', 'capacity', 'address', 'map_url'].forEach((key) => { form.elements.namedItem(key).value = place[key] ?? ''; });
+        $('place-form-title').textContent = 'ویرایش مکان';
+        form.scrollIntoView({ behavior: 'auto' });
+        form.elements.namedItem('name').focus();
+      }, 'button secondary small', `ویرایش مکان ${place.name}`),
+      button('حذف', async () => {
+        if (!confirm('این مکان حذف شود؟')) return;
+        await api('/api/places/' + encodeURIComponent(place.id), { method: 'DELETE' });
+        invalidateCatalogs('places');
+        await load({ preserveContent: true });
+      }, 'button danger small', `حذف مکان ${place.name}`),
+    );
     const map = place.map_url ? el('a', 'باز کردن در نشان', 'receipt-link') : el('span', '—');
     if (place.map_url) { map.href = place.map_url; map.target = '_blank'; map.rel = 'noopener noreferrer'; }
     return [place.name, el('span', place.address || '', 'description'), map, number(place.capacity), actions];
-  }));
+  }), {
+    caption: 'فهرست مکان‌های برگزاری',
+    emptyTitle: 'مکانی ثبت نشده است',
+    emptyMessage: 'از فرم بالا یک مکان جدید اضافه کنید',
+    cellClasses: ['', 'cell-wrap', '', '', ''],
+  });
 }
-function orderRowActions(order, total, isTeam) {
-  const actions = el('div', null, 'actions');
+
+function buildOrderViewModel(order) {
+  const isTeam = yes(order.team_registration);
+  const total = Number(order.unit_price) * (isTeam ? 1 : Number(order.quantity));
+  const tariff = isTeam
+    ? 'مبلغ کل تیم'
+    : order.pricing_group === 'fum_student'
+      ? 'فردوسی (خوداظهاری)'
+      : order.pricing_group === 'general'
+        ? 'عموم'
+        : 'یکسان برای همه';
+  let teamMembers = [];
   if (isTeam) {
-    if (order.team_document_name) actions.append(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document'));
-    if (['reserved', 'pending', 'approved'].includes(order.status)) actions.append(button('مدیریت اعضا', () => showTeamEditor(order.id)));
+    try { teamMembers = JSON.parse(order.team_members || '[]'); } catch { teamMembers = []; }
   }
-  if (order.receipt_file_id) actions.append(link('مشاهده رسید', '/api/orders/' + encodeURIComponent(order.id) + '/receipt', 'button secondary small', true));
-  if (state.me?.finance_enabled && total > 0) {
-    actions.append(button('جزئیات مالی', async () => { await navigate('finance'); await openFinanceOrder(order.id); }));
+  return {
+    id: order.id,
+    participantName: person(order),
+    isTeam,
+    teamName: order.team_name || '',
+    teamMembers,
+    eventTitle: eventName(order),
+    quantityLabel: `${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'}`,
+    tariffLabel: tariff,
+    total,
+    amountText: `${number(total)} تومان`,
+    status: order.status,
+  };
+}
+
+function orderRowActions(order, vmOrTotal, isTeamLegacy = false) {
+  const vm = typeof vmOrTotal === 'object' && vmOrTotal !== null
+    ? vmOrTotal
+    : { total: Number(vmOrTotal), isTeam: Boolean(isTeamLegacy), eventTitle: eventName(order), participantName: person(order) };
+  const total = vm.total;
+  const isTeam = vm.isTeam;
+  const actions = el('div', null, 'actions');
+  const optionItems = [];
+
+  if (order.receipt_file_id) {
+    actions.append(link('مشاهده رسید', '/api/orders/' + encodeURIComponent(order.id) + '/receipt', 'button secondary small', true, `مشاهده رسید سفارش ${order.id}`));
   }
+
   if (order.status === 'pending') {
-    [true, false].forEach((approve) => actions.append(button(approve ? 'تأیید پرداخت' : 'رد پرداخت', async () => {
-      if (!confirm(approve ? 'واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟' : 'رسید این سفارش رد شود؟')) return;
-      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve } }); await load(); toast(approve ? 'پرداخت تأیید شد' : 'پرداخت رد شد');
-    }, approve ? 'button small' : 'button danger small')));
+    actions.append(button('تأیید پرداخت', async () => {
+      if (!confirm('واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟')) return;
+      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: true } });
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      toast('پرداخت تأیید شد');
+    }, 'button small', `تأیید پرداخت سفارش ${order.id}`));
+
+    optionItems.push(button('رد پرداخت', async () => {
+      if (!confirm('رسید این سفارش رد شود؟')) return;
+      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: false } });
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      toast('پرداخت رد شد');
+    }, 'button danger small', `رد پرداخت سفارش ${order.id}`));
   }
+
+  if (state.me?.finance_enabled && vm.total > 0) {
+    optionItems.push(button('جزئیات مالی', async () => {
+      await navigate('finance', { focusTitle: false });
+      if (!$('page-error').hidden || state.view !== 'finance') return;
+      await openFinanceOrderView(order.id);
+    }, 'button secondary small', `جزئیات مالی سفارش ${order.id}`));
+  }
+
+  if (isTeam) {
+    if (order.team_document_name) {
+      optionItems.push(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document', 'button secondary small', false, `دانلود مستندات فنی سفارش ${order.id}`));
+    }
+    if (['reserved', 'pending', 'approved'].includes(order.status)) {
+      optionItems.push(button('مدیریت اعضا', () => showTeamEditor(order.id), 'button secondary small', `مدیریت اعضا سفارش ${order.id}`));
+    }
+  }
+
   if (order.status === 'expired' && total > 0) {
-    actions.append(button('تأیید پرداخت و صدور بلیت', async () => {
+    optionItems.push(button('تأیید پرداخت و صدور بلیت', async () => {
       const details = `${isTeam ? order.team_name : person(order)} · ${eventName(order)}\n${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'} · ${number(total)} تومان`;
       if (!confirm(`${details}\n\nواریز این مبلغ را در حساب مقصد بررسی کرده‌اید و بلیت صادر شود؟`)) return;
       const saved = await api('/api/orders/' + encodeURIComponent(order.id) + '/approve-expired-payment', { method: 'POST', body: { confirmed: true } });
-      await load();
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
       toast(saved.already_reviewed ? 'این سفارش قبلاً تأیید شده است' : 'بلیت صادر شد و پیام آن در صف ارسال قرار گرفت');
-    }, 'button small'));
+    }, 'button small', `تأیید پرداخت و صدور بلیت سفارش ${order.id}`));
   }
+
+  if (optionItems.length) {
+    const details = el('details', null, 'order-options');
+    const summary = el('summary', 'گزینه‌های سفارش');
+    summary.setAttribute('aria-label', `گزینه‌های سفارش ${order.id}`);
+    const menu = el('div', null, 'order-options-menu');
+    menu.append(...optionItems);
+    details.append(summary, menu);
+    actions.append(details);
+  }
+
   return actions;
 }
-async function renderFocusedOrder() {
+
+function buildTeamMembersNode(vm) {
+  if (!vm.isTeam) return null;
+  const wrap = el('div');
+  wrap.append(el('strong', vm.teamName));
+  if (vm.teamMembers.length) {
+    const details = el('details', null, 'order-team-details');
+    details.append(el('summary', `اعضای تیم (${number(vm.teamMembers.length)})`), el('p', vm.teamMembers.join('، ')));
+    wrap.append(details);
+  }
+  return wrap;
+}
+
+function renderOrdersList() {
+  const container = $('orders-list');
+  const data = state.ordersData || [];
+  const hasFilters = Boolean($('order-status').value !== 'pending' || $('orders-event').value);
+  const clearFilters = async () => {
+    $('order-status').value = 'pending';
+    $('orders-event').value = '';
+    state.pages.orders = 0;
+    await load();
+  };
+
+  if (!data.length) {
+    table(container, [], [], {
+      hasFilters: Boolean($('order-status').value || $('orders-event').value),
+      onClearFilters: async () => {
+        $('order-status').value = '';
+        $('orders-event').value = '';
+        state.pages.orders = 0;
+        await load();
+      },
+      emptyTitle: 'سفارشی ثبت نشده',
+      emptyMessage: 'با تغییر فیلترها می‌توانید سفارش‌های دیگر را ببینید',
+    });
+    pager(container, 'orders', 0);
+    return;
+  }
+
+  if (desktopTableMQ.matches) {
+    table(container, ['سفارش و شرکت‌کننده', 'رویداد', 'مبلغ', 'وضعیت', 'اقدام'], data.map((order) => {
+      const vm = buildOrderViewModel(order);
+      const col1 = el('div');
+      col1.append(ltr(vm.id), el('div', vm.participantName));
+      const teamNode = buildTeamMembersNode(vm);
+      if (teamNode) col1.append(teamNode);
+
+      const col3 = el('div');
+      col3.append(
+        el('span', vm.amountText, 'order-amount-main'),
+        el('span', vm.quantityLabel, 'order-amount-sub'),
+        el('span', vm.tariffLabel, 'order-amount-sub'),
+      );
+      return [col1, vm.eventTitle, col3, badge(vm.status), orderRowActions(order, vm)];
+    }), {
+      caption: 'فهرست سفارش‌ها و پرداخت‌ها',
+      tableClass: 'orders-table',
+      cellClasses: ['cell-wrap', 'cell-wrap', '', '', ''],
+    });
+  } else {
+    const list = el('div', null, 'orders-cards');
+    for (const order of data) {
+      const vm = buildOrderViewModel(order);
+      const card = el('article', null, 'order-card');
+      const head = el('div', null, 'order-card-head');
+      const titleBox = el('div', null, 'order-card-title');
+      titleBox.append(el('strong', vm.participantName));
+      const teamNode = buildTeamMembersNode(vm);
+      if (teamNode) titleBox.append(teamNode);
+      head.append(titleBox, badge(vm.status));
+
+      const meta = el('div', null, 'order-card-meta');
+      meta.append(ltr(vm.id), el('span', vm.eventTitle));
+
+      const summary = el('div', null, 'order-card-summary');
+      summary.append(el('span', vm.amountText, 'order-amount-main'), el('span', `${vm.quantityLabel} · ${vm.tariffLabel}`, 'order-amount-sub'));
+
+      card.append(head, meta, summary, orderRowActions(order, vm));
+      list.append(card);
+    }
+    container.replaceChildren(list);
+  }
+  pager(container, 'orders', data.length);
+  void hasFilters;
+  void clearFilters;
+}
+
+async function renderFocusedOrder(signal) {
   const box = $('orders-focused');
   if (!state.focusedOrderId) {
     box.hidden = true;
@@ -569,37 +1094,39 @@ async function renderFocusedOrder() {
     return;
   }
   try {
-    const { order } = await api('/api/orders/' + encodeURIComponent(state.focusedOrderId));
-    const isTeam = yes(order.team_registration);
-    const total = Number(order.unit_price) * (isTeam ? 1 : Number(order.quantity));
+    const { order } = await api('/api/orders/' + encodeURIComponent(state.focusedOrderId), { signal });
+    const vm = buildOrderViewModel(order);
     const header = el('div', null, 'section-heading');
     header.append(el('h3', `سفارش انتخاب‌شده: ${order.id}`), button('بستن نمایش موردی', () => { state.focusedOrderId = null; renderFocusedOrder(); }));
     box.replaceChildren(
       header,
-      el('p', `${person(order)} · ${eventName(order)} · ${number(total)} تومان · ${statusNames[order.status] || order.status}`),
-      orderRowActions(order, total, isTeam),
+      el('p', `${vm.participantName} · ${vm.eventTitle} · ${vm.amountText} · ${statusNames[order.status] || order.status}`),
+      orderRowActions(order, vm),
     );
     box.hidden = false;
   } catch (error) {
+    if (error.name === 'AbortError') throw error;
     box.replaceChildren(el('p', error.message || 'سفارش پیدا نشد', 'notice error'));
     box.hidden = false;
   }
 }
-async function showOrders() {
-  await renderFocusedOrder();
-  const data = array(await api(query('/api/orders', { status: $('order-status').value, eventId: $('orders-event').value, limit: 50, offset: state.pages.orders * 50 })), 'orders');
-  const tariff = order => yes(order.team_registration) ? 'مبلغ کل تیم' : order.pricing_group === 'fum_student' ? 'فردوسی (خوداظهاری)' : order.pricing_group === 'general' ? 'عموم' : 'یکسان برای همه';
-  table($('orders-list'), ['سفارش', 'شرکت‌کننده', 'رویداد', 'تعداد', 'گروه تعرفه', 'مبلغ به تومان', 'وضعیت', 'بررسی'], data.map((order) => {
-    const isTeam = yes(order.team_registration);
-    const total = Number(order.unit_price) * (isTeam ? 1 : Number(order.quantity));
-    const participant = el('div', person(order));
-    if (isTeam) {
-      participant.append(el('strong', order.team_name), el('small', JSON.parse(order.team_members || '[]').join('، ')));
-    }
-    return [order.id, participant, eventName(order), number(order.quantity), tariff(order), number(total), badge(order.status), orderRowActions(order, total, isTeam)];
-  }));
-  pager($('orders-list'), 'orders', data.length);
+
+async function showOrders(snapshot, signal) {
+  const [, dataRes] = await Promise.all([
+    ensureCatalogs(['events']),
+    api(query('/api/orders', {
+      status: snapshot.orderStatus,
+      eventId: snapshot.ordersEvent,
+      limit: 50,
+      offset: snapshot.page * 50,
+    }), { signal }),
+    renderFocusedOrder(signal),
+  ]);
+  if (!isSnapshotCurrent(snapshot)) return;
+  state.ordersData = array(dataRes, 'orders');
+  renderOrdersList();
 }
+
 async function showTeamEditor(id) {
   const path = '/api/orders/' + encodeURIComponent(id) + '/team';
   const team = await api(path);
@@ -613,17 +1140,35 @@ async function showTeamEditor(id) {
   $('team-editor-limit').textContent = `تعداد اعضا با سرپرست از ${number(team.team_min_members)} تا ۳ نفر است.`;
   dialog.showModal();
 }
-async function showSupport() {
-  const status = $('support-filter').value, page = state.pages.support;
-  const data = await api(query('/api/support', { status, limit: 50, offset: page * 50 }));
-  if (state.view !== 'support' || status !== $('support-filter').value || page !== state.pages.support) return;
-  table($('support-list'), ['تیکت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'مسئول رسیدگی', 'آخرین فعالیت', 'گفتگو'], data.map(item => [
-    '#' + item.id, person(item), item.event_name, supportStatuses[item.status],
-    item.assigned_to ?? '—', date(item.updated_at), button('باز کردن', () => openSupport(item.id)),
-  ]));
-  pager($('support-list'), 'support', data.length);
+
+async function showSupport(snapshot, signal) {
+  const data = await api(query('/api/support', { status: snapshot.supportFilter, limit: 50, offset: snapshot.page * 50 }), { signal });
+  if (!isSnapshotCurrent(snapshot)) return;
+  const rows = array(data, 'tickets');
+  table($('support-list'), ['تیکت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'مسئول رسیدگی', 'آخرین فعالیت', 'گفتگو'], rows.map(item => {
+    const openBtn = button('باز کردن', () => openSupport(item.id, openBtn), 'button secondary small', `باز کردن تیکت ${item.id}`);
+    return [
+      ltr('#' + item.id),
+      person(item),
+      item.event_name,
+      badge(item.status, supportStatuses[item.status] || item.status),
+      item.assigned_to != null ? ltr(String(item.assigned_to)) : '—',
+      date(item.updated_at),
+      openBtn,
+    ];
+  }), {
+    caption: 'فهرست تیکت‌های پشتیبانی',
+    hasFilters: Boolean(snapshot.supportFilter),
+    onClearFilters: async () => { $('support-filter').value = ''; state.pages.support = 0; await load(); },
+    emptyTitle: 'تیکتی ثبت نشده است',
+    emptyMessage: 'در این وضعیت تیکت پشتیبانی وجود ندارد',
+    cellClasses: ['', 'cell-wrap', 'cell-wrap', '', '', '', ''],
+  });
+  pager($('support-list'), 'support', rows.length);
 }
-async function openSupport(id) {
+
+async function openSupport(id, opener = null) {
+  supportOpener = opener || document.activeElement;
   const dialog = $('support-dialog');
   const form = $('support-reply');
   form.reset();
@@ -632,12 +1177,19 @@ async function openSupport(id) {
   await showSupportThread(id);
   dialog.showModal();
 }
+
 async function showSupportThread(id, offset = 0) {
   const path = '/api/support/' + id;
   const { ticket, messages, has_more: hasMore } = await api(query(path, { limit: 25, offset }));
   const dialog = $('support-dialog');
   if (dialog.dataset.ticketId !== String(id)) return;
-  $('support-title').textContent = `تیکت #${id} · ${supportStatuses[ticket.status]}`;
+  $('support-title').textContent = `تیکت #${id}`;
+  const statusEl = $('support-status-badge');
+  const statusNode = badge(ticket.status, supportStatuses[ticket.status] || ticket.status);
+  statusEl.className = statusNode.className;
+  statusEl.textContent = statusNode.textContent;
+  statusEl.hidden = false;
+
   $('support-summary').replaceChildren(
     el('p', `${ticket.event_name} · ${person(ticket)}`),
     el('p', `سفارش ${ticket.order_id} · ${statusNames[ticket.order_status] || ticket.order_status} · ${number(ticket.unit_price * (yes(ticket.team_registration) ? 1 : ticket.quantity))} تومان`, 'muted support-order'),
@@ -649,17 +1201,19 @@ async function showSupportThread(id, offset = 0) {
   const open = ticket.status !== 'closed';
   const apply = async operation => {
     await api(path + '/' + operation, { method: 'POST' });
-    await Promise.all([showSupportThread(id), showSupport()]);
+    await Promise.all([showSupportThread(id), load({ preserveContent: true })]);
   };
   if (open && ticket.assigned_to == null) actions.append(button('رسیدگی با من', () => apply('claim')));
   if (open && ticket.assigned_to != null && (mine || state.me.role === 'owner')) actions.append(button('آزاد کردن مسئولیت', () => apply('release')));
-  if (open && mine) actions.append(button('بستن تیکت', () => apply('close')));
+  if (open && mine) actions.append(button('بستن تیکت', () => apply('close'), 'button danger small'));
   $('support-reply').hidden = !open || !mine;
 
   const list = $('support-thread');
   list.replaceChildren(...messages.slice().reverse().map(message => {
     const card = el('article', null, 'support-message');
-    card.append(el('strong', message.sender === 'admin' ? 'پشتیبانی' : 'شرکت‌کننده'), el('small', date(message.created_at), 'muted'));
+    const meta = el('div', null, 'support-message-meta');
+    meta.append(el('strong', message.sender === 'admin' ? 'پشتیبانی' : 'شرکت‌کننده'), el('small', date(message.created_at), 'muted'));
+    card.append(meta);
     if (message.text) card.append(el('p', message.text, 'question-text'));
     if (message.has_file) card.append(link('مشاهده پیوست رسید', path + '/attachments/' + message.id, 'button secondary small', true));
     return card;
@@ -672,52 +1226,166 @@ async function showSupportThread(id, offset = 0) {
     list.append(controls);
   }
 }
-async function showTickets() {
-  const eventId = $('tickets-event').value;
+
+function renderTicketsList() {
+  const container = $('tickets-list');
+  const data = state.ticketsData || [];
+  const hasFilters = Boolean($('tickets-event').value);
+  const clearFilters = async () => {
+    $('tickets-event').value = '';
+    state.pages.tickets = 0;
+    await load();
+  };
+
+  if (!data.length) {
+    table(container, [], [], {
+      hasFilters,
+      onClearFilters: clearFilters,
+      emptyTitle: 'بليتی صادر نشده است',
+      emptyMessage: 'پس از تأیید پرداخت، بلیت‌ها اینجا نمایش داده می‌شوند',
+    });
+    pager(container, 'tickets', 0);
+    return;
+  }
+
+  const buildTicketAction = (ticket) => {
+    const token = ticket.token || ticket.checkin_token || ticket.qr_token;
+    const actions = el('div', null, 'actions');
+    if (token && !ticket.checked_in_at && !ticket.attended_at && ticket.status !== 'attended') {
+      const code = ticketCode(ticket.checkin_code) || ticket.id;
+      actions.append(button('ثبت ورود', async () => {
+        await navigate('checkin', { focusTitle: false });
+        $('checkin-token').value = token;
+        $('checkin-token').focus();
+      }, 'button secondary small', `ثبت ورود بلیت ${code}`));
+    }
+    return actions;
+  };
+
+  if (desktopTableMQ.matches) {
+    table(container, ['بلیت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'زمان ورود', 'پذیرش'], data.map((ticket) => {
+      const code = ticketCode(ticket.checkin_code) || ticket.id;
+      const ticketStatus = ticket.checked_in_at || ticket.attended_at ? 'attended' : (ticket.status || 'issued');
+      return [
+        ltr(code),
+        person(ticket),
+        eventName(ticket),
+        badge(ticketStatus),
+        ticket.checked_in_at || ticket.attended_at ? date(ticket.checked_in_at || ticket.attended_at) : 'هنوز وارد نشده',
+        buildTicketAction(ticket),
+      ];
+    }), {
+      caption: 'فهرست بلیت‌ها',
+      cellClasses: ['', 'cell-wrap', 'cell-wrap', '', '', ''],
+    });
+  } else {
+    const list = el('div', null, 'orders-cards');
+    for (const ticket of data) {
+      const code = ticketCode(ticket.checkin_code) || ticket.id;
+      const ticketStatus = ticket.checked_in_at || ticket.attended_at ? 'attended' : (ticket.status || 'issued');
+      const entryTime = ticket.checked_in_at || ticket.attended_at ? date(ticket.checked_in_at || ticket.attended_at) : 'هنوز وارد نشده';
+      const card = el('article', null, 'ticket-card');
+      const head = el('div', null, 'order-card-head');
+      const titleBox = el('div', null, 'order-card-title');
+      titleBox.append(el('strong', person(ticket)), ltr(code));
+      head.append(titleBox, badge(ticketStatus));
+      const meta = el('div', null, 'order-card-meta');
+      meta.append(el('span', eventName(ticket)), el('span', `زمان ورود: ${entryTime}`));
+      card.append(head, meta, buildTicketAction(ticket));
+      list.append(card);
+    }
+    container.replaceChildren(list);
+  }
+  pager(container, 'tickets', data.length);
+}
+
+async function showTickets(snapshot, signal) {
+  const eventId = snapshot.ticketsEvent;
   $('export-tickets').href = query('/api/export/tickets', { eventId });
   $('export-confirmed-tickets').href = query('/api/export/confirmed-participants', { audienceKey: eventId ? 'current:' + eventId : '' });
   $('print-tickets').href = query('/api/print', { eventId });
-  const data = array(await api(query('/api/tickets', { eventId, limit: 50, offset: state.pages.tickets * 50 })), 'tickets');
-  table($('tickets-list'), ['بلیت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'زمان ورود', 'پذیرش'], data.map((ticket) => {
-    const token = ticket.token || ticket.checkin_token || ticket.qr_token;
-    const actions = el('div', null, 'actions');
-    if (token && !ticket.checked_in_at && !ticket.attended_at && ticket.status !== 'attended') actions.append(button('ثبت ورود', async () => { await navigate('checkin'); $('checkin-token').value = token; $('checkin-token').focus(); }));
-    return [ticketCode(ticket.checkin_code) || ticket.id, person(ticket), eventName(ticket), badge(ticket.status || (ticket.checked_in_at ? 'attended' : 'issued')), ticket.checked_in_at || ticket.attended_at ? date(ticket.checked_in_at || ticket.attended_at) : 'هنوز وارد نشده', actions];
-  }));
-  pager($('tickets-list'), 'tickets', data.length);
+  const [, dataRes] = await Promise.all([
+    ensureCatalogs(['events']),
+    api(query('/api/tickets', { eventId, limit: 50, offset: snapshot.page * 50 }), { signal }),
+  ]);
+  if (!isSnapshotCurrent(snapshot)) return;
+  state.ticketsData = array(dataRes, 'tickets');
+  renderTicketsList();
 }
-async function showUsers() {
-  const audienceKey = $('users-event').value;
+
+async function showUsers(snapshot, signal) {
+  const audienceKey = snapshot.usersEvent;
   $('export-confirmed-users').hidden = audienceKey === 'no-event';
   $('export-confirmed-users').href = query('/api/export/confirmed-participants', { audienceKey });
-  const data = array(await api(query('/api/users', { limit: 50, offset: state.pages.users * 50, search: $('users-search').value.trim(), audienceKey })), 'users');
-  table($('users-list'), ['نام', 'شناسه تلگرام', 'نام کاربری', 'شماره تماس', 'رویدادهای مرتبط', 'ثبت‌نام'], data.map((user) => [person(user), el('span', user.telegram_id || user.user_id || user.id, 'mono'), user.username ? '@' + user.username : '—', user.phone || '—', userEventLabels(user.event_names), date(user.created_at)]));
+  const [, dataRes] = await Promise.all([
+    ensureCatalogs(['audienceEvents']),
+    api(query('/api/users', { limit: 50, offset: snapshot.page * 50, search: snapshot.usersSearch, audienceKey }), { signal }),
+  ]);
+  if (!isSnapshotCurrent(snapshot)) return;
+  const data = array(dataRes, 'users');
+  const hasFilters = Boolean(snapshot.usersSearch || audienceKey);
+  table($('users-list'), ['نام', 'شناسه تلگرام', 'نام کاربری', 'شماره تماس', 'رویدادهای مرتبط', 'ثبت‌نام'], data.map((user) => [
+    person(user),
+    ltr(user.telegram_id || user.user_id || user.id),
+    user.username ? ltr('@' + user.username) : '—',
+    user.phone ? ltr(user.phone) : '—',
+    userEventLabels(user.event_names),
+    date(user.created_at),
+  ]), {
+    caption: 'فهرست شرکت‌کنندگان',
+    wrapRegionLabel: 'جدول شرکت‌کنندگان',
+    wrapFocusable: true,
+    hasFilters,
+    onClearFilters: async () => {
+      $('users-search').value = '';
+      $('users-event').value = '';
+      state.pages.users = 0;
+      await load();
+    },
+    emptyTitle: 'شرکت‌کننده‌ای پیدا نشد',
+    emptyMessage: 'با ثبت‌نام کاربران در ربات، فهرست اینجا تکمیل می‌شود',
+    cellClasses: ['cell-wrap', '', '', '', 'cell-wrap', ''],
+  });
   pager($('users-list'), 'users', data.length);
 }
-async function showAdmins() {
-  const data = await api('/api/admins');
+
+async function showAdmins(snapshot, signal) {
+  const data = await api('/api/admins', { signal });
+  if (!isSnapshotCurrent(snapshot)) return;
   table($('admins-list'), ['شناسه تلگرام', 'نقش', 'مدیریت'], array(data, 'admins').map((admin) => {
     const actions = el('div', null, 'actions');
-    if (admin.role !== 'owner') actions.append(button('حذف دسترسی', async () => { if (!confirm('دسترسی این مدیر حذف شود؟')) return; await api('/api/admins/' + encodeURIComponent(admin.user_id), { method: 'DELETE' }); await load(); toast('دسترسی حذف شد'); }, 'button danger small'));
-    return [el('span', admin.user_id, 'mono'), roleNames[admin.role] || admin.role, actions];
-  }));
+    if (admin.role !== 'owner') {
+      actions.append(button('حذف دسترسی', async () => {
+        if (!confirm('دسترسی این مدیر حذف شود؟')) return;
+        await api('/api/admins/' + encodeURIComponent(admin.user_id), { method: 'DELETE' });
+        await load({ preserveContent: true });
+        toast('دسترسی حذف شد');
+      }, 'button danger small', `حذف دسترسی مدیر ${admin.user_id}`));
+    }
+    return [ltr(admin.user_id), roleNames[admin.role] || admin.role, actions];
+  }), {
+    caption: 'فهرست مدیران پنل',
+  });
 }
-async function showTelegramAbuseBlocks() {
-  const data = await api(query('/api/telegram-abuse-blocks', { limit: 50, offset: state.pages.abuseBlocks * 50 }));
+
+async function showTelegramAbuseBlocks(signal = undefined) {
+  const data = await api(query('/api/telegram-abuse-blocks', { limit: 50, offset: state.pages.abuseBlocks * 50 }), { signal });
   const list = $('telegram-abuse-blocks');
-  if (!data.length) empty(list, 'حسابی در این صفحه مسدود نشده است');
-  else table(list, ['حساب تلگرام', 'زمان مسدودسازی', 'پیام‌های بررسی‌شده', 'تکرار', 'مدیریت'], data.map(entry => {
+  const rows = array(data, 'blocks');
+  if (!rows.length && state.pages.abuseBlocks === 0) empty(list, 'حسابی در این صفحه مسدود نشده است');
+  else table(list, ['حساب تلگرام', 'زمان مسدودسازی', 'پیام‌های بررسی‌شده', 'تکرار', 'مدیریت'], rows.map(entry => {
     const account = entry.username ? `@${entry.username} · ${entry.stream_key}` : entry.stream_key;
     const release = button('رفع مسدودسازی', async () => {
       if (!confirm('مسدودسازی خودکار این حساب برداشته شود؟')) return;
       await api('/api/telegram-abuse-blocks/' + encodeURIComponent(entry.stream_key), { method: 'DELETE' });
       await showTelegramAbuseBlocks();
       toast('مسدودسازی برداشته شد');
-    });
-    return [el('span', account, 'mono'), date(entry.blocked_at), number(entry.message_count), number(entry.repeated_count), release];
-  }));
-  if (data.length >= 50 || state.pages.abuseBlocks > 0) pager(list, 'abuseBlocks', data.length);
+    }, 'button secondary small', `رفع مسدودسازی ${account}`);
+    return [ltr(account), date(entry.blocked_at), number(entry.message_count), number(entry.repeated_count), release];
+  }), { caption: 'مسدودسازی‌های خودکار تلگرام' });
+  pager(list, 'abuseBlocks', rows.length, () => showTelegramAbuseBlocks());
 }
+
 function broadcastAudience() {
   const mode = $('broadcast-mode').value;
   if (mode === 'all') return { mode };
@@ -725,13 +1393,23 @@ function broadcastAudience() {
   if (['events', 'exclude'].includes(mode) && broadcast.eventKeys.size) return { mode, event_keys: [...broadcast.eventKeys].sort() };
   return null;
 }
-function invalidateBroadcastPreview() {
+
+function invalidateBroadcastPreview(markStale = true) {
+  const wasPreviewed = broadcast.hadPreview || broadcast.preview !== null;
   broadcast.preview = null;
-  $('broadcast-audience-result').textContent = '';
+  const resultEl = $('broadcast-audience-result');
+  if (markStale && wasPreviewed && $('broadcast-mode').value) {
+    resultEl.textContent = 'پیش‌نمایش گیرنده‌ها به‌روز نیست';
+    resultEl.classList.add('is-stale');
+  } else {
+    resultEl.textContent = '';
+    resultEl.classList.remove('is-stale');
+  }
   $('broadcast-preview-users').replaceChildren();
   $('broadcast-preview-users').hidden = true;
   $('broadcast-form').elements.confirm.checked = false;
 }
+
 function renderBroadcastEvents() {
   const search = $('broadcast-event-search').value.trim().toLowerCase();
   const count = $('broadcast-event-count');
@@ -749,7 +1427,7 @@ function renderBroadcastEvents() {
       if (input.checked) broadcast.eventKeys.add(item.audience_key);
       else broadcast.eventKeys.delete(item.audience_key);
       count.textContent = `${number(broadcast.eventKeys.size)} رویداد انتخاب شده`;
-      invalidateBroadcastPreview();
+      invalidateBroadcastPreview(true);
     });
     const old = item.kind === 'legacy' ? ' · قدیمی' : '';
     label.append(input, el('span', item.name + old));
@@ -757,6 +1435,7 @@ function renderBroadcastEvents() {
   }));
   if (!matches.length) $('broadcast-events').append(el('span', 'رویدادی پیدا نشد', 'muted'));
 }
+
 function showBroadcastFields() {
   const mode = $('broadcast-mode').value;
   const later = $('broadcast-when').value === 'later';
@@ -767,9 +1446,11 @@ function showBroadcastFields() {
     : 'فهرست نهایی گیرنده‌ها هنگام ارسال از روی ثبت‌نام‌های همان زمان محاسبه می‌شود.';
   $('broadcast-submit').textContent = later ? 'ثبت زمان‌بندی' : 'ثبت در صف ارسال';
 }
+
 function broadcastUserLabel(user) {
   return `${person(user)}${user.username ? ` · @${user.username}` : ''} · ${user.id}`;
 }
+
 function renderBroadcastSelectedUsers() {
   const count = $('broadcast-selected-count');
   const list = $('broadcast-selected-users');
@@ -782,7 +1463,7 @@ function renderBroadcastSelectedUsers() {
       const checkbox = $('broadcast-users').querySelector(`input[value="${user.id}"]`);
       if (checkbox) checkbox.checked = false;
       renderBroadcastSelectedUsers();
-      invalidateBroadcastPreview();
+      invalidateBroadcastPreview(true);
       (list.querySelector('button') || $('broadcast-user-search')).focus();
     });
     remove.setAttribute('aria-label', `حذف ${broadcastUserLabel(user)} از گیرنده‌ها`);
@@ -790,6 +1471,7 @@ function renderBroadcastSelectedUsers() {
     return item;
   }));
 }
+
 async function findBroadcastUsers() {
   const search = latinNumber($('broadcast-user-search').value.trim());
   if (!/^\d+$/.test(search) && search.replace(/^@/, '').length < 2) throw new Error('حداقل دو نویسه برای جستجو وارد کنید');
@@ -809,13 +1491,14 @@ async function findBroadcastUsers() {
       if (input.checked) broadcast.users.set(user.id, user);
       else broadcast.users.delete(user.id);
       renderBroadcastSelectedUsers();
-      invalidateBroadcastPreview();
+      invalidateBroadcastPreview(true);
     });
     label.append(input, el('span', broadcastUserLabel(user)));
     return label;
   }));
   if (!rows.length) list.append(el('span', 'کاربر ثبت‌نام‌شده‌ای پیدا نشد', 'muted'));
 }
+
 async function previewBroadcast() {
   const audience = broadcastAudience();
   if (!audience) throw new Error('گیرنده یا رویدادهای موردنظر را انتخاب کنید');
@@ -823,25 +1506,30 @@ async function previewBroadcast() {
   const preview = await api('/api/broadcast/preview', { method: 'POST', body: { audience } });
   if (key !== JSON.stringify(broadcastAudience())) return;
   broadcast.preview = { ...preview, key };
-  $('broadcast-audience-result').textContent = preview.recipients ? `${number(preview.count)} گیرنده در فهرست ارسال`
+  broadcast.hadPreview = true;
+  const resultEl = $('broadcast-audience-result');
+  resultEl.classList.remove('is-stale');
+  resultEl.textContent = preview.recipients ? `${number(preview.count)} گیرنده در فهرست ارسال`
     : `${number(preview.count)} گیرنده · ${preview.label}`;
   const previewList = $('broadcast-preview-users');
   previewList.replaceChildren(...(preview.recipients || []).map(user => el('li', broadcastUserLabel(user))));
   previewList.hidden = !preview.recipients?.length;
 }
+
 function broadcastStatus(row) {
-  if (row.cancelled_at) return el('span', 'لغوشده', 'badge error');
+  if (row.cancelled_at) return badge('cancelled', 'لغوشده');
   if (row.completed_at) {
-    if (row.failed || row.failed_pages) return el('span', 'پایان با خطا', 'badge error');
-    return el('span', row.sent ? 'ارسال شد' : 'بدون گیرنده', 'badge');
+    if (row.failed || row.failed_pages) return badge('failed', 'پایان با خطا');
+    return badge(row.sent ? 'approved' : 'muted', row.sent ? 'ارسال شد' : 'بدون گیرنده');
   }
-  if (row.scheduled_at && row.scheduled_at * 1000 > Date.now()) return el('span', 'زمان‌بندی‌شده', 'badge warn');
-  return el('span', row.sent || row.processing ? 'در حال ارسال' : 'در صف', 'badge warn');
+  if (row.scheduled_at && row.scheduled_at * 1000 > Date.now()) return badge('pending', 'زمان‌بندی‌شده');
+  return badge('pending', row.sent || row.processing ? 'در حال ارسال' : 'در صف');
 }
-async function showBroadcastHistory() {
-  const rows = await api(query('/api/broadcast', { limit: 50, offset: state.pages.broadcast * 50 }));
+
+async function showBroadcastHistory(signal = undefined) {
+  const rows = array(await api(query('/api/broadcast', { limit: 50, offset: state.pages.broadcast * 50 }), { signal }), 'broadcasts');
   const list = $('broadcast-history');
-  if (!rows.length) empty(list, 'در این صفحه ارسالی ثبت نشده است');
+  if (!rows.length && state.pages.broadcast === 0) empty(list, 'در این صفحه ارسالی ثبت نشده است');
   else table(list, ['پیام', 'گیرنده‌ها', 'زمان ثبت', 'زمان ارسال', 'وضعیت', 'ارسال‌شده', 'در صف', 'ناموفق یا تأییدنشده', 'لغوشده', ''], rows.map(row => {
     const message = el('details', null, 'broadcast-message');
     const excerpt = row.message.trim().split('\n')[0];
@@ -853,7 +1541,7 @@ async function showBroadcastHistory() {
       await api('/api/broadcast/' + row.id + '/cancel', { method: 'POST' });
       toast('ارسال‌های باقی‌مانده لغو شدند');
       await showBroadcastHistory();
-    });
+    }, 'button danger small', `لغو ارسال ${row.id}`);
     const queued = row.pending + row.processing;
     const time = el('span', row.scheduled_at ? date(row.scheduled_at) : 'ارسال فوری');
     if (row.cancelled_at) time.append(el('small', `لغو ${date(row.cancelled_at)}`));
@@ -861,51 +1549,209 @@ async function showBroadcastHistory() {
     return [message, el('span', row.audience_label, 'broadcast-history-audience'), date(row.created_at),
       time, broadcastStatus(row), number(row.sent),
       !queued && !row.completed_at ? '—' : number(queued), failed, number(row.cancelled), cancel];
-  }));
-  if (rows.length >= 50 || state.pages.broadcast > 0) pager(list, 'broadcast', rows.length, showBroadcastHistory);
+  }), { caption: 'تاریخچه ارسال اطلاعیه‌ها' });
+  pager(list, 'broadcast', rows.length, () => showBroadcastHistory());
 }
-async function load() {
+
+async function loadFinanceModule() {
+  if (financeModule) return financeModule;
+  if (!financeModulePromise) {
+    financeModulePromise = import('./finance.js').then((mod) => {
+      mod.initFinance({
+        api,
+        action,
+        toast,
+        el,
+        empty,
+        table,
+        badge,
+        date,
+        number,
+        button,
+        link,
+        navigate,
+        openJalaliCalendar,
+        state,
+        openOrderInOrdersView: async orderId => {
+          state.focusedOrderId = orderId;
+          await navigate('orders');
+        },
+      });
+      financeModule = mod;
+      return mod;
+    }).catch((err) => {
+      financeModulePromise = null;
+      throw err;
+    });
+  }
+  return financeModulePromise;
+}
+
+function clearFinanceSafe() {
+  if (financeModule) financeModule.clearFinance();
+}
+
+async function openFinanceOrderView(orderId) {
+  const mod = await loadFinanceModule();
+  if (!state.me || state.me.role === 'checkin' || !state.me.finance_enabled) return;
+  await mod.openFinanceOrder(orderId);
+}
+
+function captureSnapshot(id) {
+  return {
+    id,
+    view: state.view,
+    page: state.pages[state.view] ?? 0,
+    orderStatus: $('order-status').value,
+    ordersEvent: $('orders-event').value,
+    ticketsEvent: $('tickets-event').value,
+    usersSearch: $('users-search').value.trim(),
+    usersEvent: $('users-event').value,
+    supportFilter: $('support-filter').value,
+  };
+}
+
+function isSnapshotCurrent(snapshot) {
+  if (snapshot.id !== state.loading || snapshot.view !== state.view) return false;
+  if ((state.pages[state.view] ?? 0) !== snapshot.page) return false;
+  if (snapshot.view === 'orders') {
+    return snapshot.orderStatus === $('order-status').value && snapshot.ordersEvent === $('orders-event').value;
+  }
+  if (snapshot.view === 'tickets') return snapshot.ticketsEvent === $('tickets-event').value;
+  if (snapshot.view === 'users') {
+    return snapshot.usersSearch === $('users-search').value.trim() && snapshot.usersEvent === $('users-event').value;
+  }
+  if (snapshot.view === 'support') return snapshot.supportFilter === $('support-filter').value;
+  return true;
+}
+
+function setActivePanelBusy(busy) {
+  document.querySelectorAll('[data-panel]').forEach((panel) => {
+    if (panel.dataset.panel === state.view && busy) panel.setAttribute('aria-busy', 'true');
+    else panel.removeAttribute('aria-busy');
+  });
+}
+
+async function load({ preserveContent = false } = {}) {
+  state.loadAbort?.abort();
+  const controller = new AbortController();
+  state.loadAbort = controller;
   const id = ++state.loading;
-  $('loading').hidden = false; $('page-error').hidden = true;
+  const snapshot = captureSnapshot(id);
+
+  if (!preserveContent) {
+    const clearMap = { orders: 'orders-list', tickets: 'tickets-list', users: 'users-list', support: 'support-list' };
+    if (clearMap[state.view]) $(clearMap[state.view]).replaceChildren();
+  }
+
+  $('loading').hidden = false;
+  $('page-error').hidden = true;
+  setActivePanelBusy(true);
+
   try {
-    if (state.me.role !== 'checkin' && !['checkin', 'settings', 'support', 'broadcast', 'finance'].includes(state.view)) await catalogs();
-    switch (state.view) {
-      case 'overview': await showOverview(); break;
-      case 'events': showEvents(); break;
-      case 'places': showPlaces(); break;
-      case 'orders': await showOrders(); break;
-      case 'finance': await loadFinance(); break;
-      case 'support': await showSupport(); break;
-      case 'tickets': await showTickets(); break;
-      case 'users': await showUsers(); break;
-      case 'broadcast': await Promise.all([showBroadcastHistory(), allAudienceEvents().then(events => {
-        state.audienceEvents = events;
-        renderBroadcastEvents();
-      })]); break;
-      case 'admins': await showAdmins(); break;
-      case 'settings': await showTelegramAbuseBlocks(); break;
+    const { signal } = controller;
+    switch (snapshot.view) {
+      case 'overview':
+        await showOverview(snapshot, signal);
+        break;
+      case 'events':
+        await ensureCatalogs(['events', 'places']);
+        if (isSnapshotCurrent(snapshot)) showEvents();
+        break;
+      case 'places':
+        await ensureCatalogs(['places']);
+        if (isSnapshotCurrent(snapshot)) showPlaces();
+        break;
+      case 'orders':
+        await showOrders(snapshot, signal);
+        break;
+      case 'finance': {
+        const mod = await loadFinanceModule();
+        if (!state.me || state.me.role === 'checkin' || !state.me.finance_enabled) return;
+        if (!isSnapshotCurrent(snapshot)) return;
+        await mod.loadFinance();
+        break;
+      }
+      case 'support':
+        await showSupport(snapshot, signal);
+        break;
+      case 'tickets':
+        await showTickets(snapshot, signal);
+        break;
+      case 'users':
+        await showUsers(snapshot, signal);
+        break;
+      case 'broadcast':
+        await Promise.all([
+          showBroadcastHistory(signal),
+          ensureCatalogs(['audienceEvents']).then(() => {
+            if (isSnapshotCurrent(snapshot)) renderBroadcastEvents();
+          }),
+        ]);
+        break;
+      case 'admins':
+        await showAdmins(snapshot, signal);
+        break;
+      case 'settings':
+        await showTelegramAbuseBlocks(signal);
+        break;
     }
   } catch (error) {
-    if (id === state.loading) { $('page-error').textContent = error.message; $('page-error').hidden = false; }
-  } finally { if (id === state.loading) $('loading').hidden = true; }
+    if (error.name === 'AbortError' || id !== state.loading) return;
+    $('page-error-text').textContent = error.message || 'خطا در دریافت اطلاعات';
+    $('page-error').hidden = false;
+  } finally {
+    if (id === state.loading) {
+      $('loading').hidden = true;
+      setActivePanelBusy(false);
+    }
+  }
 }
-async function navigate(view) {
+
+function setMobileNavOpen(open) {
+  const sidebar = $('sidebar');
+  const toggle = $('mobile-nav-toggle');
+  const isOpen = mobileNavMQ.matches ? Boolean(open) : false;
+  sidebar.classList.toggle('nav-open', isOpen);
+  toggle.setAttribute('aria-expanded', String(isOpen));
+}
+
+async function navigate(view, { focusTitle = true } = {}) {
   if (!Object.hasOwn(titles, view)) view = 'overview';
   if (state.me.role === 'checkin') view = 'checkin';
   if (view === 'admins' && state.me.role !== 'owner') view = 'overview';
   if (view === 'finance' && !state.me.finance_enabled) view = 'overview';
-  stopCamera(); state.view = view;
+  const changed = state.view !== view;
+  stopCamera();
+  state.view = view;
+  setMobileNavOpen(false);
   document.querySelectorAll('[data-panel]').forEach((panel) => { panel.hidden = panel.dataset.panel !== view; });
-  document.querySelectorAll('[data-view]').forEach((item) => { const active = item.dataset.view === view; item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
+  document.querySelectorAll('[data-view]').forEach((item) => {
+    const active = item.dataset.view === view;
+    item.classList.toggle('active', active);
+    if (active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
   $('page-title').textContent = titles[view];
+  $('mobile-nav-current').textContent = titles[view];
+  if (focusTitle && changed) $('page-title').focus();
   await load();
 }
+
 function showLogin(message) {
+  state.loadAbort?.abort();
   stopCamera();
-  clearFinance();
-  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog']) if ($(id).open) $(id).close();
-  $('app').hidden = true; $('login').hidden = false; $('login-message').textContent = message;
+  clearFinanceSafe();
+  setMobileNavOpen(false);
+  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog']) {
+    if ($(id).open) $(id).close();
+  }
+  $('skip-link').setAttribute('href', '#login');
+  $('app').hidden = true;
+  $('login').hidden = false;
+  $('login-message').textContent = message;
 }
+
 async function session() {
   $('login-message').textContent = 'در حال بررسی ورود شما';
   try {
@@ -913,7 +1759,7 @@ async function session() {
     if (!roleNames[state.me.role]) throw new Error('این حساب دسترسی مدیریت ندارد');
     $('identity').textContent = roleNames[state.me.role] + ' · ' + state.me.user_id;
     const canFinance = state.me.role !== 'checkin' && Boolean(state.me.finance_enabled);
-    if (!canFinance) clearFinance();
+    if (!canFinance) clearFinanceSafe();
     document.querySelectorAll('[data-view]').forEach((node) => {
       node.hidden = (state.me.role === 'checkin' && node.dataset.view !== 'checkin')
         || (node.dataset.view === 'admins' && state.me.role !== 'owner')
@@ -922,11 +1768,17 @@ async function session() {
     document.querySelectorAll('.finance-owner-only').forEach((node) => {
       node.hidden = !(state.me.role === 'owner' && canFinance);
     });
-    $('login').hidden = true; $('app').hidden = false;
-    await navigate(state.me.role === 'checkin' ? 'checkin' : state.view);
+    $('skip-link').setAttribute('href', '#content');
+    $('login').hidden = true;
+    $('app').hidden = false;
+    await navigate(state.me.role === 'checkin' ? 'checkin' : state.view, { focusTitle: false });
     return true;
-  } catch (error) { showLogin(error.message || 'برای ورود یک لینک جدید از ربات بگیرید'); return false; }
+  } catch (error) {
+    showLogin(error.message || 'برای ورود یک لینک جدید از ربات بگیرید');
+    return false;
+  }
 }
+
 function extractToken(value) {
   const raw = String(value || '').trim();
   if (/^https?:\/\//i.test(raw)) {
@@ -941,57 +1793,133 @@ function extractToken(value) {
   if (!raw || raw.length > 256 || /\s/.test(raw)) throw new Error('کد بلیت معتبر نیست');
   return raw;
 }
+
 async function checkin() {
   const result = $('checkin-result');
   try {
     const token = extractToken($('checkin-token').value);
     const data = await api('/api/check-in', { method: 'POST', body: { token } });
     const ticket = data.ticket || data;
-    result.className = 'panel scan-result success';
-    result.replaceChildren(el('span', '✓', 'scan-symbol'), el('h2', data.already_checked_in || data.already ? 'ورود قبلا ثبت شده' : 'ورود ثبت شد'), el('p', person(ticket)), el('p', eventName(ticket)), el('p', ticket.code ? 'کد بلیت ' + ticket.code : 'بلیت معتبر است'));
+    const already = Boolean(data.already_checked_in || data.already);
+    result.className = 'panel scan-result ' + (already ? 'warn' : 'success');
+    result.replaceChildren(
+      el('span', already ? '!' : '✓', 'scan-symbol'),
+      el('h2', already ? 'ورود قبلاً ثبت شده' : 'ورود ثبت شد'),
+      el('p', person(ticket)),
+      el('p', eventName(ticket)),
+      el('p', ticket.code ? 'کد بلیت ' + ticket.code : 'بلیت معتبر است'),
+    );
     if (ticket.team_name) result.append(el('p', `تیم ${ticket.team_name} · ${number(ticket.team_size)} نفر`));
-    $('checkin-token').value = ''; $('checkin-token').focus();
+    invalidateCatalogs('events', 'audienceEvents');
+    $('checkin-token').value = '';
+    $('checkin-token').focus();
   } catch (error) {
-    result.className = 'panel scan-result failure'; result.replaceChildren(el('span', '×', 'scan-symbol'), el('h2', 'ورود ثبت نشد'), el('p', error.message));
+    result.className = 'panel scan-result failure';
+    result.replaceChildren(el('span', '×', 'scan-symbol'), el('h2', 'ثبت ورود انجام نشد'), el('p', error.message));
   }
 }
-function stopCamera() {
-  clearTimeout(state.timer); state.timer = null;
+
+function stopCamera(announceStopped = false) {
+  const wasActive = Boolean(state.camera || state.timer);
+  clearTimeout(state.timer);
+  state.timer = null;
   if (state.camera) state.camera.getTracks().forEach((track) => track.stop());
   state.camera = null;
-  if ($('camera')) { $('camera').srcObject = null; $('camera').hidden = true; $('camera-stop').hidden = true; $('camera-start').hidden = false; }
+  if ($('camera')) {
+    $('camera').srcObject = null;
+    $('camera').hidden = true;
+    $('camera-stop').hidden = true;
+    $('camera-start').hidden = false;
+  }
+  if (announceStopped && wasActive && $('camera-message')) {
+    $('camera-message').textContent = 'دوربین متوقف شد';
+  }
 }
+
 async function startCamera() {
   $('camera-message').textContent = '';
-  if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) { $('camera-message').textContent = 'اسکن در این مرورگر در دسترس نیست کد یا لینک بلیت را دستی وارد کنید'; return; }
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+    $('camera-message').textContent = 'اسکن با دوربین در این مرورگر پشتیبانی نمی‌شود؛ کد یا لینک بلیت را دستی وارد کنید';
+    return;
+  }
   try {
     const supported = await BarcodeDetector.getSupportedFormats();
-    if (!supported.includes('qr_code')) throw new Error('QR در این مرورگر پشتیبانی نمی‌شود کد را دستی وارد کنید');
+    if (!supported.includes('qr_code')) throw new Error('اسکن QR در این مرورگر پشتیبانی نمی‌شود؛ کد را دستی وارد کنید');
     const detector = new BarcodeDetector({ formats: ['qr_code'] });
     state.camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
     if (state.view !== 'checkin') { stopCamera(); return; }
-    const video = $('camera'); video.srcObject = state.camera; video.hidden = false; $('camera-stop').hidden = false; $('camera-start').hidden = true; await video.play();
+    const video = $('camera');
+    video.srcObject = state.camera;
+    video.hidden = false;
+    $('camera-stop').hidden = false;
+    $('camera-start').hidden = true;
+    await video.play();
     const scan = async () => {
       if (!state.camera) return;
       try {
         const codes = video.readyState >= 2 ? await detector.detect(video) : [];
-        if (codes.length) { $('checkin-token').value = codes[0].rawValue; stopCamera(); await action($('checkin-form').querySelector('[type=submit]'), checkin); return; }
+        if (codes.length) {
+          $('checkin-token').value = codes[0].rawValue;
+          stopCamera();
+          await action($('checkin-form').querySelector('[type=submit]'), checkin);
+          return;
+        }
       } catch { /* A frame can be unavailable during camera initialization. */ }
       if (state.camera) state.timer = setTimeout(scan, 250);
     };
     scan();
-  } catch (error) { stopCamera(); $('camera-message').textContent = error.name === 'NotAllowedError' ? 'دسترسی دوربین داده نشد می‌توانید کد را دستی وارد کنید' : error.message || 'دوربین در دسترس نیست کد را دستی وارد کنید'; }
+  } catch (error) {
+    stopCamera();
+    $('camera-message').textContent = error.name === 'NotAllowedError'
+      ? 'مجوز دسترسی به دوربین رد شد؛ می‌توانید کد یا لینک بلیت را دستی وارد کنید'
+      : error.message || 'دوربین در دسترس نیست؛ کد یا لینک بلیت را دستی وارد کنید';
+  }
 }
 
-document.querySelectorAll('[data-view]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.view)));
-document.querySelectorAll('[data-go]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.go)));
-$('refresh').addEventListener('click', () => action($('refresh'), load));
+// Navigation & shell listeners
+$('mobile-nav-toggle').addEventListener('click', () => {
+  const next = !$('sidebar').classList.contains('nav-open');
+  setMobileNavOpen(next);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && mobileNavMQ.matches && $('sidebar').classList.contains('nav-open')) {
+    setMobileNavOpen(false);
+    $('mobile-nav-toggle').focus();
+  }
+});
+mobileNavMQ.addEventListener('change', () => {
+  if (!mobileNavMQ.matches) setMobileNavOpen(false);
+});
+desktopTableMQ.addEventListener('change', () => {
+  if (state.view === 'orders' && state.ordersData) renderOrdersList();
+  else if (state.view === 'tickets' && state.ticketsData) renderTicketsList();
+});
+
+document.querySelectorAll('[data-view]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.view, { focusTitle: true })));
+document.querySelectorAll('[data-go]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.go, { focusTitle: true })));
+
+$('refresh').addEventListener('click', () => action($('refresh'), async () => {
+  const deps = VIEW_CATALOGS[state.view] || [];
+  invalidateCatalogs(...deps);
+  await load({ preserveContent: true });
+}));
+$('page-error-retry').addEventListener('click', () => action($('page-error-retry'), () => load({ preserveContent: true })));
+
 $('retry-session').addEventListener('click', () => action($('retry-session'), session));
-$('logout').addEventListener('click', () => action($('logout'), async () => { await api('/api/logout', { method: 'POST' }); state.me = null; clearFinance(); showLogin('از حساب خارج شدید برای ورود دوباره لینک تازه بگیرید'); }));
-$('new-event').addEventListener('click', () => editEvent());
-$('cancel-event').addEventListener('click', () => { $('event-form').hidden = true; });
+$('logout').addEventListener('click', () => action($('logout'), async () => {
+  await api('/api/logout', { method: 'POST' });
+  state.me = null;
+  invalidateAllCaches();
+  clearFinanceSafe();
+  showLogin('از حساب خارج شدید؛ برای ورود دوباره لینک تازه بگیرید');
+}));
+
+$('new-event').addEventListener('click', () => editEvent(null, { trigger: $('new-event') }));
+$('cancel-event').addEventListener('click', closeEventForm);
+$('cancel-event-bottom').addEventListener('click', closeEventForm);
 $('questions-enabled').addEventListener('change', toggleQuestionFields);
 $('questions-filter').addEventListener('change', () => questionFeedback(() => loadEventQuestions($('questions-dialog').dataset.eventId)));
+
 connectPicker('event-jalali-date', 'jalali-open', openJalaliCalendar);
 connectPicker('event-start-time', 'time-open', openTimePicker);
 connectPicker('event-end-date', 'end-date-open', openJalaliCalendar);
@@ -1004,9 +1932,15 @@ connectPicker('registration-time', 'registration-time-open', openTimePicker);
 connectPicker('broadcast-date', 'broadcast-date-open', openJalaliCalendar);
 connectPicker('broadcast-time', 'broadcast-time-open', openTimePicker);
 $('registration-clear').addEventListener('click', () => fillDateTime('registration-date', 'registration-time'));
+
 $('time-confirm').addEventListener('click', chooseTime);
 $('time-cancel').addEventListener('click', () => $('time-dialog').close());
 $('time-dialog').addEventListener('click', (event) => { if (event.target === $('time-dialog')) $('time-dialog').close(); });
+$('time-dialog').addEventListener('close', () => {
+  if (timeTrigger && document.contains(timeTrigger)) timeTrigger.focus();
+  timeTrigger = null;
+});
+
 $('jalali-prev').addEventListener('click', () => shiftJalaliMonth(-1));
 $('jalali-next').addEventListener('click', () => shiftJalaliMonth(1));
 $('jalali-year').addEventListener('change', (event) => { calendar.year = Number(event.currentTarget.value); renderJalaliCalendar(); });
@@ -1016,6 +1950,10 @@ $('jalali-confirm').addEventListener('click', () => chooseJalaliDate(calendar.da
 $('jalali-today').addEventListener('click', () => { const today = tehranDateTime(); calendar.year = today.year; calendar.month = today.month; calendar.day = today.day; chooseJalaliDate(today.day); });
 $('jalali-close').addEventListener('click', () => $('jalali-dialog').close());
 $('jalali-dialog').addEventListener('click', (event) => { if (event.target === $('jalali-dialog')) $('jalali-dialog').close(); });
+$('jalali-dialog').addEventListener('close', () => {
+  if (dateTrigger && document.contains(dateTrigger)) dateTrigger.focus();
+  dateTrigger = null;
+});
 $('jalali-dialog').addEventListener('keydown', (event) => {
   const current = document.activeElement?.dataset?.day;
   if (!current) return;
@@ -1031,48 +1969,131 @@ $('jalali-dialog').addEventListener('keydown', (event) => {
   else if (next > length) shiftJalaliMonth(1, next - length);
   else { calendar.day = next; renderJalaliCalendar(next); }
 });
+
+$('support-dialog').addEventListener('close', () => {
+  if (supportOpener && document.contains(supportOpener)) supportOpener.focus();
+  supportOpener = null;
+});
+
+function setFieldValidationError(boxId, message, ...controls) {
+  const box = $(boxId);
+  box.textContent = message;
+  box.hidden = false;
+  for (const ctrl of controls) {
+    if (ctrl) ctrl.setAttribute('aria-invalid', 'true');
+  }
+}
+
 $('event-form').addEventListener('submit', (event) => {
-  event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
+  event.preventDefault();
+  const form = event.currentTarget;
+  clearEventFormErrors();
+  const values = new FormData(form);
+
+  const reportFormError = (msg, boxId = null, ...controls) => {
+    $('event-form-error').textContent = msg;
+    $('event-form-error').hidden = false;
+    if (boxId) setFieldValidationError(boxId, msg, ...controls);
+    const target = controls.find(Boolean);
+    if (target) target.focus();
+  };
+
   action(event.submitter, async () => {
-    const id = values.get('id');
-    const startDay = values.get('starts_at_jalali');
-    const startTime = values.get('starts_at_time');
-    const startsAt = (form.dataset.requiresStart === 'true' && values.has('active')) || startDay || startTime
-      ? jalaliTimeToIso(parseJalaliDate(startDay), startTime)
-      : '';
-    const endDay = values.get('ends_at_jalali');
-    const endTime = values.get('ends_at_time');
-    if (endDay && !endTime) throw new Error('ساعت پایان را انتخاب کنید');
-    if (endTime && !startsAt) throw new Error('برای ثبت زمان پایان، زمان شروع را هم مشخص کنید');
-    const endsAt = endTime ? jalaliTimeToIso(parseJalaliDate(endDay || startDay), endTime) : '';
-    const pricingMode = values.get('pricing_mode') || 'fixed';
-    const teamRegistration = values.has('team_registration');
-    const fixedPaid = teamRegistration || values.has('is_paid');
-    const publicPrice = pricingMode === 'differentiated' ? Number(values.get('public_price')) : fixedPaid ? Number(values.get('price')) : 0;
-    const studentPrice = pricingMode === 'differentiated' ? Number(values.get('fum_student_price')) : 0;
-    const isPaid = pricingMode === 'differentiated' ? publicPrice > 0 || studentPrice > 0 : fixedPaid;
-    const posterUrl = values.get('poster_url') || '';
-    const body = { name: values.get('name').trim(), description: values.get('description').trim(), place_id: values.get('place_id') ? Number(values.get('place_id')) : null, capacity: Number(values.get('capacity')), max_per_user: Number(values.get('max_per_user')), price: publicPrice, fum_student_price: studentPrice, pricing_mode: pricingMode, poster_url: posterUrl, payment_instructions: values.get('payment_instructions').trim(), starts_at: startsAt, ends_at: endsAt, is_paid: isPaid, active: values.has('active') };
-    body.pending_booking_limit = values.get('pending_booking_limit') ? Number(values.get('pending_booking_limit')) : null;
-    body.team_registration = teamRegistration;
-    body.team_min_members = Number(values.get('team_min_members'));
-    const registrationDay = $('registration-date').value, registrationTime = $('registration-time').value;
-    if (registrationTime && !registrationDay) throw new Error('تاریخ پایان ثبت‌نام را انتخاب کنید');
-    body.registration_closes_at = registrationDay ? Date.parse(jalaliTimeToIso(parseJalaliDate(registrationDay), registrationTime || '23:59')) / 1000 : null;
-    if (form.dataset.reopening === 'true' && body.active && body.registration_closes_at != null && body.registration_closes_at <= Date.now() / 1000) {
-      throw new Error('مهلت ثبت‌نام را به تاریخی در آینده تغییر دهید یا پاک کنید');
+    try {
+      const id = values.get('id');
+      const name = String(values.get('name') || '').trim();
+      if (!name) {
+        reportFormError('نام رویداد را وارد کنید', null, form.elements.namedItem('name'));
+        return;
+      }
+      const cap = Number(values.get('capacity'));
+      if (!Number.isSafeInteger(cap) || cap < 1) {
+        reportFormError('ظرفیت رویداد باید حداقل ۱ نفر باشد', null, form.elements.namedItem('capacity'));
+        return;
+      }
+      const startDay = values.get('starts_at_jalali');
+      const startTime = values.get('starts_at_time');
+      let startsAt = '';
+      if ((form.dataset.requiresStart === 'true' && values.has('active')) || startDay || startTime) {
+        try {
+          startsAt = jalaliTimeToIso(parseJalaliDate(startDay), startTime);
+        } catch (err) {
+          reportFormError(err.message, 'event-schedule-error', $('jalali-open'), $('time-open'));
+          return;
+        }
+      }
+      const endDay = values.get('ends_at_jalali');
+      const endTime = values.get('ends_at_time');
+      if (endDay && !endTime) {
+        reportFormError('ساعت پایان را انتخاب کنید', 'event-schedule-error', $('end-time-open'));
+        return;
+      }
+      if (endTime && !startsAt) {
+        reportFormError('برای ثبت زمان پایان، زمان شروع را هم مشخص کنید', 'event-schedule-error', $('jalali-open'));
+        return;
+      }
+      let endsAt = '';
+      if (endTime) {
+        try {
+          endsAt = jalaliTimeToIso(parseJalaliDate(endDay || startDay), endTime);
+        } catch (err) {
+          reportFormError(err.message, 'event-schedule-error', $('end-date-open'), $('end-time-open'));
+          return;
+        }
+      }
+      const pricingMode = values.get('pricing_mode') || 'fixed';
+      const teamRegistration = values.has('team_registration');
+      const fixedPaid = teamRegistration || values.has('is_paid');
+      const publicPrice = pricingMode === 'differentiated' ? Number(values.get('public_price')) : fixedPaid ? Number(values.get('price')) : 0;
+      const studentPrice = pricingMode === 'differentiated' ? Number(values.get('fum_student_price')) : 0;
+      if (!Number.isSafeInteger(publicPrice) || publicPrice < 0) {
+        const priceEl = pricingMode === 'differentiated' ? form.elements.namedItem('public_price') : form.elements.namedItem('price');
+        reportFormError('مبلغ تعرفه باید عدد صحیح غیرمنفی باشد', 'event-price-error', priceEl);
+        return;
+      }
+      if (!Number.isSafeInteger(studentPrice) || studentPrice < 0) {
+        reportFormError('مبلغ تعرفه دانشجویی باید عدد صحیح غیرمنفی باشد', 'event-price-error', form.elements.namedItem('fum_student_price'));
+        return;
+      }
+      const isPaid = pricingMode === 'differentiated' ? publicPrice > 0 || studentPrice > 0 : fixedPaid;
+      const posterUrl = values.get('poster_url') || '';
+      const body = { name, description: String(values.get('description') || '').trim(), place_id: values.get('place_id') ? Number(values.get('place_id')) : null, capacity: cap, max_per_user: Number(values.get('max_per_user')), price: publicPrice, fum_student_price: studentPrice, pricing_mode: pricingMode, poster_url: posterUrl, payment_instructions: String(values.get('payment_instructions') || '').trim(), starts_at: startsAt, ends_at: endsAt, is_paid: isPaid, active: values.has('active') };
+      body.pending_booking_limit = values.get('pending_booking_limit') ? Number(values.get('pending_booking_limit')) : null;
+      body.team_registration = teamRegistration;
+      body.team_min_members = Number(values.get('team_min_members'));
+      const registrationDay = $('registration-date').value, registrationTime = $('registration-time').value;
+      if (registrationTime && !registrationDay) {
+        reportFormError('تاریخ پایان ثبت‌نام را انتخاب کنید', 'event-schedule-error', $('registration-date-open'));
+        return;
+      }
+      body.registration_closes_at = registrationDay ? Date.parse(jalaliTimeToIso(parseJalaliDate(registrationDay), registrationTime || '23:59')) / 1000 : null;
+      if (form.dataset.reopening === 'true' && body.active && body.registration_closes_at != null && body.registration_closes_at <= Date.now() / 1000) {
+        reportFormError('مهلت ثبت‌نام را به تاریخی در آینده تغییر دهید یا پاک کنید', 'event-schedule-error', $('registration-date-open'));
+        return;
+      }
+      const questionFields = readQuestionFields();
+      if (JSON.stringify(questionFields) !== form.dataset.questionFields) {
+        const { enabled, day, time, maxQuestions } = questionFields;
+        if (enabled && !day) {
+          reportFormError('تاریخ پایان دریافت سؤال را انتخاب کنید', 'event-questions-error', $('questions-date-open'));
+          return;
+        }
+        const closesAt = day ? Date.parse(jalaliTimeToIso(parseJalaliDate(day), time || '23:59')) / 1000 : null;
+        body.question_settings = { enabled, closes_at: closesAt, max_questions: maxQuestions };
+      }
+      await api('/api/events' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PATCH' : 'POST', body });
+      invalidateCatalogs('events', 'audienceEvents');
+      closeEventForm();
+      await load({ preserveContent: true });
+      toast('رویداد ذخیره شد');
+    } catch (error) {
+      $('event-form-error').textContent = error.message || 'ذخیره رویداد ممکن نشد';
+      $('event-form-error').hidden = false;
+      throw error;
     }
-    const questionFields = readQuestionFields();
-    if (JSON.stringify(questionFields) !== form.dataset.questionFields) {
-      const { enabled, day, time, maxQuestions } = questionFields;
-      if (enabled && !day) throw new Error('تاریخ پایان دریافت سؤال را انتخاب کنید');
-      const closesAt = day ? Date.parse(jalaliTimeToIso(parseJalaliDate(day), time || '23:59')) / 1000 : null;
-      body.question_settings = { enabled, closes_at: closesAt, max_questions: maxQuestions };
-    }
-    await api('/api/events' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PATCH' : 'POST', body });
-    form.hidden = true; await load(); toast('رویداد ذخیره شد');
   });
 });
+
 $('event-pricing-mode').addEventListener('change', updateEventPricingFields);
 $('team-registration').addEventListener('change', updateEventPricingFields);
 $('team-editor-form').addEventListener('submit', event => {
@@ -1082,10 +2103,12 @@ $('team-editor-form').addEventListener('submit', event => {
   action(event.submitter, async () => {
     await api(dialog.dataset.path, { method: 'PATCH', body: { expected: dialog.dataset.expected, teammates } });
     dialog.close();
-    if (state.view === 'orders') await showOrders();
+    invalidateCatalogs('events', 'audienceEvents');
+    if (state.view === 'orders') await load({ preserveContent: true });
     toast('فهرست اعضای تیم ذخیره شد');
   });
 });
+
 $('event-poster-file').addEventListener('change', () => {
   const file = $('event-poster-file').files?.[0];
   if (!file) return;
@@ -1113,6 +2136,7 @@ $('event-poster-file').addEventListener('change', () => {
   };
   reader.readAsDataURL(file);
 });
+
 $('event-poster-url-input').addEventListener('input', () => {
   const val = $('event-poster-url-input').value.trim();
   if (val) {
@@ -1126,6 +2150,7 @@ $('event-poster-url-input').addEventListener('input', () => {
     $('event-poster-preview').src = '';
   }
 });
+
 $('event-poster-remove').addEventListener('click', () => {
   $('event-poster-url').value = '';
   $('event-poster-url-input').value = '';
@@ -1133,13 +2158,23 @@ $('event-poster-remove').addEventListener('click', () => {
   $('poster-preview-wrap').hidden = true;
   $('event-poster-preview').src = '';
 });
+
 $('place-form').addEventListener('submit', (event) => {
   event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
-  action(event.submitter, async () => { const id = data.get('id'); await api('/api/places' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PATCH' : 'POST', body: { name: data.get('name').trim(), address: data.get('address').trim(), map_url: data.get('map_url').trim(), capacity: Number(data.get('capacity')) } }); form.reset(); form.elements.namedItem('id').value = ''; $('place-form-title').textContent = 'افزودن مکان'; await load(); toast('مکان ذخیره شد'); });
+  action(event.submitter, async () => {
+    const id = data.get('id');
+    await api('/api/places' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PATCH' : 'POST', body: { name: data.get('name').trim(), address: data.get('address').trim(), map_url: data.get('map_url').trim(), capacity: Number(data.get('capacity')) } });
+    form.reset(); form.elements.namedItem('id').value = ''; $('place-form-title').textContent = 'افزودن مکان';
+    invalidateCatalogs('places');
+    await load({ preserveContent: true });
+    toast('مکان ذخیره شد');
+  });
 });
+
 $('reset-place').addEventListener('click', () => { $('place-form').reset(); $('place-form').elements.namedItem('id').value = ''; $('place-form-title').textContent = 'افزودن مکان'; });
 ['order-status', 'orders-event', 'tickets-event'].forEach((id) => $(id).addEventListener('change', () => { state.pages[id === 'tickets-event' ? 'tickets' : 'orders'] = 0; load(); }));
 $('support-filter').addEventListener('change', () => { state.pages.support = 0; load(); });
+
 $('support-reply').addEventListener('submit', event => {
   event.preventDefault();
   const form = event.currentTarget, data = new FormData(form);
@@ -1150,10 +2185,11 @@ $('support-reply').addEventListener('submit', event => {
     } });
     form.reset();
     form.dataset.requestKey = crypto.randomUUID();
-    await Promise.all([showSupportThread(id), showSupport()]);
+    await Promise.all([showSupportThread(id), load({ preserveContent: true })]);
     toast('پاسخ در صف ارسال به ربات قرار گرفت');
   });
 });
+
 $('users-search').addEventListener('input', () => {
   clearTimeout(userSearchTimer); state.pages.users = 0;
   userSearchTimer = setTimeout(() => { if (state.view === 'users') load(); }, 300);
@@ -1162,8 +2198,9 @@ $('users-event').addEventListener('change', () => { state.pages.users = 0; load(
 $('print-tickets').addEventListener('click', (event) => { if (!$('tickets-event').value) { event.preventDefault(); toast('برای چاپ ابتدا یک رویداد را انتخاب کنید'); } });
 $('checkin-form').addEventListener('submit', (event) => { event.preventDefault(); stopCamera(); action(event.submitter, checkin); });
 $('camera-start').addEventListener('click', () => action($('camera-start'), startCamera));
-$('camera-stop').addEventListener('click', stopCamera);
-$('broadcast-mode').addEventListener('change', () => { showBroadcastFields(); invalidateBroadcastPreview(); });
+$('camera-stop').addEventListener('click', () => stopCamera(true));
+
+$('broadcast-mode').addEventListener('change', () => { showBroadcastFields(); invalidateBroadcastPreview(true); });
 $('broadcast-when').addEventListener('change', showBroadcastFields);
 $('broadcast-event-search').addEventListener('input', renderBroadcastEvents);
 $('broadcast-user-search').addEventListener('input', () => {
@@ -1176,7 +2213,7 @@ $('broadcast-user-search').addEventListener('keydown', (event) => {
 });
 $('broadcast-find-user').addEventListener('click', () => action($('broadcast-find-user'), findBroadcastUsers));
 $('broadcast-preview').addEventListener('click', () => action($('broadcast-preview'), previewBroadcast));
-$('broadcast-refresh').addEventListener('click', () => action($('broadcast-refresh'), showBroadcastHistory));
+$('broadcast-refresh').addEventListener('click', () => action($('broadcast-refresh'), () => showBroadcastHistory()));
 $('broadcast-form').addEventListener('change', (event) => {
   if (['broadcast-when', 'broadcast-date', 'broadcast-time'].includes(event.target.id)) event.currentTarget.elements.confirm.checked = false;
 });
@@ -1208,11 +2245,12 @@ $('broadcast-form').addEventListener('submit', (event) => {
     finally { form.inert = false; }
     form.reset();
     broadcast.request = null;
+    broadcast.hadPreview = false;
     broadcast.users.clear();
     broadcast.eventKeys.clear();
     $('broadcast-users').replaceChildren();
     renderBroadcastSelectedUsers();
-    invalidateBroadcastPreview();
+    invalidateBroadcastPreview(false);
     renderBroadcastEvents();
     showBroadcastFields();
     $('broadcast-result').textContent = scheduled_at ? `ارسال برای ${date(scheduled_at)} ثبت شد` : 'پیام در صف ارسال قرار گرفت';
@@ -1220,31 +2258,16 @@ $('broadcast-form').addEventListener('submit', (event) => {
     await showBroadcastHistory();
   });
 });
-$('admin-form').addEventListener('submit', (event) => { event.preventDefault(); const form = event.currentTarget; const data = new FormData(form); action(event.submitter, async () => { await api('/api/admins', { method: 'POST', body: { user_id: Number(data.get('user_id')), role: data.get('role') } }); form.reset(); await load(); toast('دسترسی ثبت شد'); }); });
-$('expire').addEventListener('click', () => action($('expire'), async () => { const result = await api('/api/expire', { method: 'POST' }); $('expire-result').textContent = 'پاکسازی انجام شد' + (result.expired !== undefined ? ' تعداد رزرو آزادشده ' + number(result.expired) : ''); toast('رزروهای منقضی بررسی شدند'); }));
-window.addEventListener('pagehide', stopCamera);
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
 
-initFinance({
-  api,
-  action,
-  toast,
-  el,
-  empty,
-  table,
-  badge,
-  date,
-  number,
-  button,
-  link,
-  navigate,
-  openJalaliCalendar,
-  state,
-  openOrderInOrdersView: async orderId => {
-    state.focusedOrderId = orderId;
-    await navigate('orders');
-  },
-});
+$('admin-form').addEventListener('submit', (event) => { event.preventDefault(); const form = event.currentTarget; const data = new FormData(form); action(event.submitter, async () => { await api('/api/admins', { method: 'POST', body: { user_id: Number(data.get('user_id')), role: data.get('role') } }); form.reset(); await load({ preserveContent: true }); toast('دسترسی ثبت شد'); }); });
+$('expire').addEventListener('click', () => action($('expire'), async () => {
+  const result = await api('/api/expire', { method: 'POST' });
+  invalidateCatalogs('events', 'audienceEvents');
+  $('expire-result').textContent = 'پاکسازی انجام شد' + (result.expired !== undefined ? ' تعداد رزرو آزادشده ' + number(result.expired) : '');
+  toast('رزروهای منقضی بررسی شدند');
+}));
+window.addEventListener('pagehide', () => stopCamera());
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
 
 async function start() {
   const fragment = new URLSearchParams(location.hash.slice(1));
@@ -1275,7 +2298,7 @@ async function start() {
     return;
   }
   if (requestedOrder) {
-    if (state.view === 'finance' && state.me.finance_enabled) await openFinanceOrder(requestedOrder);
+    if (state.view === 'finance' && state.me.finance_enabled) await openFinanceOrderView(requestedOrder);
   }
 }
 start();
