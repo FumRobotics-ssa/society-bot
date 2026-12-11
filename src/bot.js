@@ -200,6 +200,15 @@ export async function handleUpdate(update, env, store) {
     const token = await createLoginCode(store.db, from.id);
     await send('🔐 ورود به پنل\n\nاین لینک اختصاصی است و مدت کوتاهی اعتبار دارد. آن را برای کسی نفرستید.', { inline_keyboard: [[{ text: 'ورود به پنل مدیریت', url: link(env, `/admin#login=${token}`) }]] });
   };
+  const financePanel = async () => {
+    if (chat.type !== 'private') return send('این دستور را در گفت‌وگوی خصوصی با ربات بفرستید.');
+    if (!isAdmin) return send(isChecker ? '🔒 بخش امور مالی فقط برای مدیران رویداد در دسترس است.' : UNKNOWN_COMMAND);
+    if (String(env.FINANCE_ENABLED || '') !== '1') return send('بخش امور مالی در حال حاضر غیرفعال است.');
+    const token = await createLoginCode(store.db, from.id);
+    await send('🔐 ورود به بخش امور مالی\n\nاین لینک اختصاصی است و مدت کوتاهی اعتبار دارد. آن را برای کسی نفرستید.', {
+      inline_keyboard: [[{ text: 'ورود به امور مالی', url: link(env, `/admin#login=${token}&view=finance`) }]],
+    });
+  };
   const needAccount = async () => {
     const user = await store.getUser(from.id);
     if (!user?.phone) {
@@ -625,7 +634,12 @@ export async function handleUpdate(update, env, store) {
     }
 
     if (/^\/chatid(?:@[a-z\d_]+)?\s*$/i.test(String(message?.text || '').trim())) return send(`شناسهٔ این گفت‌وگو: ${chat.id}`);
-    if (chat.type !== 'private') return;
+    if (chat.type !== 'private') {
+      if (/^\/finance(?:@[a-z\d_]+)?(?:\s|$)/i.test(String(message?.text || '').trim())) {
+        return send('این دستور را در گفت‌وگوی خصوصی با ربات بفرستید.');
+      }
+      return;
+    }
     const rawText = String(message.text || '').trim();
     const aliases = { 'رویدادها': '/available_events', 'بلیت‌های من': '/my_tickets', 'تیکت‌های من': '/my_support', 'حساب من': '/get_account', 'راهنما': '/help' };
     const text = aliases[rawText] || rawText;
@@ -733,6 +747,7 @@ export async function handleUpdate(update, env, store) {
       ]);
       const staff = isAdmin ? commandGuide('🔐 مدیریت', [
         ['پنل مدیریت', '/admin'],
+        ...(String(env.FINANCE_ENABLED || '') === '1' ? [['پنل امور مالی', '/finance']] : []),
         ['راهنمای مدیر', '/admin_help'],
         ['گرفتن لینک ثبت‌نام رویداد', '/event_link'],
       ]) : isChecker ? commandGuide('پذیرش', [
@@ -780,12 +795,14 @@ export async function handleUpdate(update, env, store) {
     if (['my_tickets', 'my_orders'].includes(command)) return showOrders();
     if (command === 'my_support') return showSupportTickets();
     if (command === 'admin') return panel();
+    if (command === 'finance') return financePanel();
     if (command === 'promote_me') return send('🔒 مالک ربات دسترسی مدیر را تعیین می‌کند.');
     if (!isChecker) return send(UNKNOWN_COMMAND);
     if (command === 'admin_help') {
       if (!isAdmin) return send(UNKNOWN_COMMAND);
       return send(paragraphs('📖 راهنمای مدیر سامانه', commandGuide('مدیریت رویداد', [
         ['پنل مدیریت', '/admin'],
+        ...(String(env.FINANCE_ENABLED || '') === '1' ? [['پنل امور مالی', '/finance']] : []),
         ['گرفتن لینک ثبت‌نام با انتخاب رویداد از فهرست', '/event_link'],
         ['گرفتن لینک ثبت‌نام با شناسهٔ رویداد', '/event_link EVENT_ID'],
         ['فهرست رویدادها', '/get_events'],

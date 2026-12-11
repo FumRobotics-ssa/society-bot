@@ -1,10 +1,11 @@
 import { formatEventSchedule, formatJalaliDate, jalaliFirstWeekday, jalaliMonthLength, jalaliMonths, jalaliTimeToIso, latinNumber, parseJalaliDate, persianNumber, tehranDateTime } from './jalali.js';
+import { clearFinance, initFinance, loadFinance, openFinanceOrder } from './finance.js';
 
 /* Admin credentials live only in an HttpOnly server session; no persistent browser tokens. */
 const $ = (id) => document.getElementById(id);
-const state = { me: null, view: 'overview', events: [], audienceEvents: [], places: [], camera: null, timer: null, loading: 0, pages: { orders: 0, tickets: 0, users: 0, support: 0, broadcast: 0, abuseBlocks: 0 } };
+const state = { me: null, view: 'overview', events: [], audienceEvents: [], places: [], camera: null, timer: null, loading: 0, focusedOrderId: null, pages: { orders: 0, tickets: 0, users: 0, support: 0, broadcast: 0, abuseBlocks: 0 } };
 const broadcast = { eventKeys: new Set(), users: new Map(), preview: null, request: null };
-const titles = { overview: 'نمای کلی', events: 'رویدادها', places: 'مکان‌ها', orders: 'بررسی پرداخت‌ها', support: 'تیکت‌های پشتیبانی', tickets: 'بلیت‌ها', checkin: 'ثبت ورود', users: 'شرکت‌کنندگان', broadcast: 'پیام‌رسانی', admins: 'مدیران', settings: 'داده‌ها و پشتیبان' };
+const titles = { overview: 'نمای کلی', events: 'رویدادها', places: 'مکان‌ها', orders: 'بررسی پرداخت‌ها', finance: 'امور مالی', support: 'تیکت‌های پشتیبانی', tickets: 'بلیت‌ها', checkin: 'ثبت ورود', users: 'شرکت‌کنندگان', broadcast: 'پیام‌رسانی', admins: 'مدیران', settings: 'داده‌ها و پشتیبان' };
 const supportStatuses = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ کاربر', closed: 'بسته' };
 const statusNames = { pending: 'در انتظار بررسی', pending_payment: 'در انتظار پرداخت', reserved: 'رزروشده', confirmed: 'تأییدشده', completed: 'تکمیل‌شده', paid: 'پرداخت‌شده', approved: 'تأییدشده', rejected: 'ردشده', cancelled: 'لغوشده', expired: 'منقضی‌شده', attended: 'واردشده', issued: 'صادرشده', valid: 'معتبر', active: 'فعال' };
 const roleNames = { owner: 'مالک', admin: 'مدیر', checkin: 'مسئول پذیرش' };
@@ -533,36 +534,69 @@ function showPlaces() {
     return [place.name, el('span', place.address || '', 'description'), map, number(place.capacity), actions];
   }));
 }
+function orderRowActions(order, total, isTeam) {
+  const actions = el('div', null, 'actions');
+  if (isTeam) {
+    if (order.team_document_name) actions.append(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document'));
+    if (['reserved', 'pending', 'approved'].includes(order.status)) actions.append(button('مدیریت اعضا', () => showTeamEditor(order.id)));
+  }
+  if (order.receipt_file_id) actions.append(link('مشاهده رسید', '/api/orders/' + encodeURIComponent(order.id) + '/receipt', 'button secondary small', true));
+  if (state.me?.finance_enabled && total > 0) {
+    actions.append(button('جزئیات مالی', async () => { await navigate('finance'); await openFinanceOrder(order.id); }));
+  }
+  if (order.status === 'pending') {
+    [true, false].forEach((approve) => actions.append(button(approve ? 'تأیید پرداخت' : 'رد پرداخت', async () => {
+      if (!confirm(approve ? 'واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟' : 'رسید این سفارش رد شود؟')) return;
+      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve } }); await load(); toast(approve ? 'پرداخت تأیید شد' : 'پرداخت رد شد');
+    }, approve ? 'button small' : 'button danger small')));
+  }
+  if (order.status === 'expired' && total > 0) {
+    actions.append(button('تأیید پرداخت و صدور بلیت', async () => {
+      const details = `${isTeam ? order.team_name : person(order)} · ${eventName(order)}\n${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'} · ${number(total)} تومان`;
+      if (!confirm(`${details}\n\nواریز این مبلغ را در حساب مقصد بررسی کرده‌اید و بلیت صادر شود؟`)) return;
+      const saved = await api('/api/orders/' + encodeURIComponent(order.id) + '/approve-expired-payment', { method: 'POST', body: { confirmed: true } });
+      await load();
+      toast(saved.already_reviewed ? 'این سفارش قبلاً تأیید شده است' : 'بلیت صادر شد و پیام آن در صف ارسال قرار گرفت');
+    }, 'button small'));
+  }
+  return actions;
+}
+async function renderFocusedOrder() {
+  const box = $('orders-focused');
+  if (!state.focusedOrderId) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  try {
+    const { order } = await api('/api/orders/' + encodeURIComponent(state.focusedOrderId));
+    const isTeam = yes(order.team_registration);
+    const total = Number(order.unit_price) * (isTeam ? 1 : Number(order.quantity));
+    const header = el('div', null, 'section-heading');
+    header.append(el('h3', `سفارش انتخاب‌شده: ${order.id}`), button('بستن نمایش موردی', () => { state.focusedOrderId = null; renderFocusedOrder(); }));
+    box.replaceChildren(
+      header,
+      el('p', `${person(order)} · ${eventName(order)} · ${number(total)} تومان · ${statusNames[order.status] || order.status}`),
+      orderRowActions(order, total, isTeam),
+    );
+    box.hidden = false;
+  } catch (error) {
+    box.replaceChildren(el('p', error.message || 'سفارش پیدا نشد', 'notice error'));
+    box.hidden = false;
+  }
+}
 async function showOrders() {
+  await renderFocusedOrder();
   const data = array(await api(query('/api/orders', { status: $('order-status').value, eventId: $('orders-event').value, limit: 50, offset: state.pages.orders * 50 })), 'orders');
   const tariff = order => yes(order.team_registration) ? 'مبلغ کل تیم' : order.pricing_group === 'fum_student' ? 'فردوسی (خوداظهاری)' : order.pricing_group === 'general' ? 'عموم' : 'یکسان برای همه';
   table($('orders-list'), ['سفارش', 'شرکت‌کننده', 'رویداد', 'تعداد', 'گروه تعرفه', 'مبلغ به تومان', 'وضعیت', 'بررسی'], data.map((order) => {
-    const actions = el('div', null, 'actions');
     const isTeam = yes(order.team_registration);
     const total = Number(order.unit_price) * (isTeam ? 1 : Number(order.quantity));
     const participant = el('div', person(order));
     if (isTeam) {
       participant.append(el('strong', order.team_name), el('small', JSON.parse(order.team_members || '[]').join('، ')));
-      if (order.team_document_name) actions.append(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document'));
-      if (['reserved', 'pending', 'approved'].includes(order.status)) actions.append(button('مدیریت اعضا', () => showTeamEditor(order.id)));
     }
-    if (order.receipt_file_id) actions.append(link('مشاهده رسید', '/api/orders/' + encodeURIComponent(order.id) + '/receipt', 'button secondary small', true));
-    if (order.status === 'pending') {
-      [true, false].forEach((approve) => actions.append(button(approve ? 'تأیید پرداخت' : 'رد پرداخت', async () => {
-        if (!confirm(approve ? 'واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟' : 'رسید این سفارش رد شود؟')) return;
-        await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve } }); await load(); toast(approve ? 'پرداخت تأیید شد' : 'پرداخت رد شد');
-      }, approve ? 'button small' : 'button danger small')));
-    }
-    if (order.status === 'expired' && total > 0) {
-      actions.append(button('تأیید پرداخت و صدور بلیت', async () => {
-        const details = `${isTeam ? order.team_name : person(order)} · ${eventName(order)}\n${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'} · ${number(total)} تومان`;
-        if (!confirm(`${details}\n\nواریز این مبلغ را در حساب مقصد بررسی کرده‌اید و بلیت صادر شود؟`)) return;
-        const saved = await api('/api/orders/' + encodeURIComponent(order.id) + '/approve-expired-payment', { method: 'POST', body: { confirmed: true } });
-        await load();
-        toast(saved.already_reviewed ? 'این سفارش قبلاً تأیید شده است' : 'بلیت صادر شد و پیام آن در صف ارسال قرار گرفت');
-      }, 'button small'));
-    }
-    return [order.id, participant, eventName(order), number(order.quantity), tariff(order), number(total), badge(order.status), actions];
+    return [order.id, participant, eventName(order), number(order.quantity), tariff(order), number(total), badge(order.status), orderRowActions(order, total, isTeam)];
   }));
   pager($('orders-list'), 'orders', data.length);
 }
@@ -834,12 +868,13 @@ async function load() {
   const id = ++state.loading;
   $('loading').hidden = false; $('page-error').hidden = true;
   try {
-    if (state.me.role !== 'checkin' && !['checkin', 'settings', 'support', 'broadcast'].includes(state.view)) await catalogs();
+    if (state.me.role !== 'checkin' && !['checkin', 'settings', 'support', 'broadcast', 'finance'].includes(state.view)) await catalogs();
     switch (state.view) {
       case 'overview': await showOverview(); break;
       case 'events': showEvents(); break;
       case 'places': showPlaces(); break;
       case 'orders': await showOrders(); break;
+      case 'finance': await loadFinance(); break;
       case 'support': await showSupport(); break;
       case 'tickets': await showTickets(); break;
       case 'users': await showUsers(); break;
@@ -855,9 +890,10 @@ async function load() {
   } finally { if (id === state.loading) $('loading').hidden = true; }
 }
 async function navigate(view) {
-  if (!titles[view]) view = 'overview';
+  if (!Object.hasOwn(titles, view)) view = 'overview';
   if (state.me.role === 'checkin') view = 'checkin';
   if (view === 'admins' && state.me.role !== 'owner') view = 'overview';
+  if (view === 'finance' && !state.me.finance_enabled) view = 'overview';
   stopCamera(); state.view = view;
   document.querySelectorAll('[data-panel]').forEach((panel) => { panel.hidden = panel.dataset.panel !== view; });
   document.querySelectorAll('[data-view]').forEach((item) => { const active = item.dataset.view === view; item.classList.toggle('active', active); if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current'); });
@@ -866,6 +902,7 @@ async function navigate(view) {
 }
 function showLogin(message) {
   stopCamera();
+  clearFinance();
   for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog']) if ($(id).open) $(id).close();
   $('app').hidden = true; $('login').hidden = false; $('login-message').textContent = message;
 }
@@ -875,7 +912,16 @@ async function session() {
     state.me = await api('/api/me');
     if (!roleNames[state.me.role]) throw new Error('این حساب دسترسی مدیریت ندارد');
     $('identity').textContent = roleNames[state.me.role] + ' · ' + state.me.user_id;
-    document.querySelectorAll('[data-view]').forEach((node) => { node.hidden = (state.me.role === 'checkin' && node.dataset.view !== 'checkin') || (node.dataset.view === 'admins' && state.me.role !== 'owner'); });
+    const canFinance = state.me.role !== 'checkin' && Boolean(state.me.finance_enabled);
+    if (!canFinance) clearFinance();
+    document.querySelectorAll('[data-view]').forEach((node) => {
+      node.hidden = (state.me.role === 'checkin' && node.dataset.view !== 'checkin')
+        || (node.dataset.view === 'admins' && state.me.role !== 'owner')
+        || (node.dataset.view === 'finance' && !canFinance);
+    });
+    document.querySelectorAll('.finance-owner-only').forEach((node) => {
+      node.hidden = !(state.me.role === 'owner' && canFinance);
+    });
     $('login').hidden = true; $('app').hidden = false;
     await navigate(state.me.role === 'checkin' ? 'checkin' : state.view);
     return true;
@@ -941,7 +987,7 @@ document.querySelectorAll('[data-view]').forEach((node) => node.addEventListener
 document.querySelectorAll('[data-go]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.go)));
 $('refresh').addEventListener('click', () => action($('refresh'), load));
 $('retry-session').addEventListener('click', () => action($('retry-session'), session));
-$('logout').addEventListener('click', () => action($('logout'), async () => { await api('/api/logout', { method: 'POST' }); state.me = null; showLogin('از حساب خارج شدید برای ورود دوباره لینک تازه بگیرید'); }));
+$('logout').addEventListener('click', () => action($('logout'), async () => { await api('/api/logout', { method: 'POST' }); state.me = null; clearFinance(); showLogin('از حساب خارج شدید برای ورود دوباره لینک تازه بگیرید'); }));
 $('new-event').addEventListener('click', () => editEvent());
 $('cancel-event').addEventListener('click', () => { $('event-form').hidden = true; });
 $('questions-enabled').addEventListener('change', toggleQuestionFields);
@@ -1179,17 +1225,57 @@ $('expire').addEventListener('click', () => action($('expire'), async () => { co
 window.addEventListener('pagehide', stopCamera);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
 
+initFinance({
+  api,
+  action,
+  toast,
+  el,
+  empty,
+  table,
+  badge,
+  date,
+  number,
+  button,
+  link,
+  navigate,
+  openJalaliCalendar,
+  state,
+  openOrderInOrdersView: async orderId => {
+    state.focusedOrderId = orderId;
+    await navigate('orders');
+  },
+});
+
 async function start() {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const loginToken = fragment.get('login');
   const ticket = fragment.get('ticket');
+  const requestedView = fragment.get('view');
+  const rawOrder = fragment.get('order');
+  const requestedOrder = rawOrder && /^[a-zA-Z0-9_-]{1,100}$/.test(rawOrder) ? rawOrder : null;
   if (location.hash) history.replaceState(null, '', location.pathname);
   if (loginToken) {
     try { await api('/api/session', { method: 'POST', body: { token: loginToken } }); }
-    catch (error) { showLogin(error.message + ' یک لینک ورود جدید از ربات بگیرید'); return; }
+    catch (error) {
+      const hint = requestedView === 'finance' ? ' یک لینک ورود تازه با /finance از ربات بگیرید' : ' یک لینک ورود جدید از ربات بگیرید';
+      showLogin(error.message + hint);
+      return;
+    }
   }
   if (ticket) state.view = 'checkin';
+  else if (requestedView && Object.hasOwn(titles, requestedView)) {
+    state.view = requestedView;
+    if (requestedView === 'orders' && requestedOrder) state.focusedOrderId = requestedOrder;
+  }
   const loggedIn = await session();
-  if (loggedIn && ticket) { $('checkin-token').value = ticket; $('checkin-token').focus(); }
+  if (!loggedIn) return;
+  if (ticket) { $('checkin-token').value = ticket; $('checkin-token').focus(); return; }
+  if (requestedView === 'finance' && (state.me.role === 'checkin' || !state.me.finance_enabled)) {
+    toast('دسترسی به بخش امور مالی برای این حساب مجاز یا فعال نیست');
+    return;
+  }
+  if (requestedOrder) {
+    if (state.view === 'finance' && state.me.finance_enabled) await openFinanceOrder(requestedOrder);
+  }
 }
 start();

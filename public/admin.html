@@ -13,6 +13,7 @@
   <link rel="shortcut icon" href="/favicon.ico">
   <link rel="stylesheet" href="/typography.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/finance.css">
   <script type="module" src="/admin.js"></script>
   <script src="/grid.js" defer></script>
 </head>
@@ -38,6 +39,7 @@
         <button data-view="events" class="nav-button"><i class="fa fa-calendar" aria-hidden="true"></i><span>رویدادها</span></button>
         <button data-view="places" class="nav-button"><i class="fa fa-map-marker" aria-hidden="true"></i><span>مکان‌ها</span></button>
         <button data-view="orders" class="nav-button"><i class="fa fa-credit-card" aria-hidden="true"></i><span>بررسی پرداخت‌ها</span></button>
+        <button data-view="finance" class="nav-button finance-only" hidden><i class="fa fa-bar-chart" aria-hidden="true"></i><span>امور مالی</span></button>
         <button data-view="support" class="nav-button"><i class="fa fa-comments" aria-hidden="true"></i><span>تیکت‌های پشتیبانی</span></button>
         <button data-view="tickets" class="nav-button"><i class="fa fa-ticket" aria-hidden="true"></i><span>بلیت‌ها</span></button>
         <button data-view="checkin" class="nav-button"><i class="fa fa-check-circle" aria-hidden="true"></i><span>ثبت ورود</span></button>
@@ -146,8 +148,270 @@
       </section>
       <section id="view-orders" data-panel="orders" hidden>
         <div class="toolbar"><label>وضعیت<select id="order-status"><option value="pending">در انتظار بررسی</option><option value="approved">تأییدشده</option><option value="rejected">ردشده</option><option value="reserved">رزروشده</option><option value="expired">منقضی‌شده</option><option value="">همه وضعیت‌ها</option></select></label><label>رویداد<select id="orders-event" class="event-filter"></select></label></div>
+        <div id="orders-focused" class="panel form-panel" hidden></div>
         <p class="muted">قبل از تأیید، رسید و مبلغ واریز را با حساب مقصد تطبیق دهید</p><div id="orders-list"></div>
       </section>
+      <section id="view-finance" data-panel="finance" hidden>
+        <div class="toolbar fin-header">
+          <div>
+            <h2 class="fin-heading">امور مالی</h2>
+            <p>گزارش گردش نقدی ثبت‌شده، تطبیق پرداخت بلیت‌ها و عملیات مالی دستی (مبالغ به تومان)</p>
+          </div>
+          <button id="fin-new-entry" class="button" type="button">ثبت تراکنش +</button>
+        </div>
+
+        <nav class="fin-tabs" aria-label="بخش‌های امور مالی" role="tablist">
+          <button type="button" class="fin-tab active" data-fin-tab="overview" role="tab" aria-selected="true">نمای کلی</button>
+          <button type="button" class="fin-tab" data-fin-tab="ledger" role="tab" aria-selected="false">گردش مالی</button>
+          <button type="button" class="fin-tab" data-fin-tab="events" role="tab" aria-selected="false">رویدادها</button>
+          <button type="button" class="fin-tab" data-fin-tab="follow-up" role="tab" aria-selected="false">نیازمند پیگیری</button>
+          <button type="button" class="fin-tab" data-fin-tab="accounts" role="tab" aria-selected="false">حساب‌ها</button>
+        </nav>
+
+        <div class="panel form-panel fin-filters" id="fin-shared-filters">
+          <div class="fin-filter-grid">
+            <label>بازهٔ گزارش
+              <select id="fin-range-preset">
+                <option value="current_month">ماه شمسی جاری تا امروز</option>
+                <option value="last_7">۷ روز اخیر</option>
+                <option value="last_30">۳۰ روز اخیر</option>
+                <option value="prev_month">ماه قبل</option>
+                <option value="custom">سفارشی</option>
+              </select>
+            </label>
+            <div class="jalali-field">
+              <label for="fin-from">از تاریخ (شمسی)</label>
+              <div class="jalali-input-row">
+                <input id="fin-from" type="text" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog">
+                <button id="fin-from-open" class="button secondary small" type="button">تقویم</button>
+              </div>
+            </div>
+            <div class="jalali-field">
+              <label for="fin-to">تا تاریخ (شمسی)</label>
+              <div class="jalali-input-row">
+                <input id="fin-to" type="text" dir="ltr" readonly aria-haspopup="dialog" aria-controls="jalali-dialog">
+                <button id="fin-to-open" class="button secondary small" type="button">تقویم</button>
+              </div>
+            </div>
+            <div class="fin-event-filter-wrap">
+              <label for="fin-event-search">جست‌وجوی رویداد</label>
+              <input id="fin-event-search" type="search" maxlength="100" placeholder="نام یا شناسه رویداد...">
+              <label for="fin-filter-event">رویداد
+                <select id="fin-filter-event">
+                  <option value="all">همه رویدادها</option>
+                  <option value="none">بدون رویداد</option>
+                </select>
+              </label>
+            </div>
+            <label>حساب
+              <select id="fin-filter-account">
+                <option value="all">همه حساب‌ها</option>
+              </select>
+            </label>
+          </div>
+          <div class="fin-filter-actions">
+            <button id="fin-apply-filters" class="button secondary small" type="button">اعمال فیلتر</button>
+            <span id="fin-range-label" class="muted" role="status"></span>
+          </div>
+        </div>
+
+        <div id="fin-live-status" class="sr-only" aria-live="polite"></div>
+        <div id="fin-error-box" class="notice error" role="alert" hidden>
+          <span id="fin-error-text"></span>
+          <button id="fin-retry-load" class="button secondary small" type="button">تلاش مجدد</button>
+        </div>
+
+        <section id="fin-panel-overview" data-fin-panel="overview">
+          <div id="fin-kpis" class="stats fin-kpis"></div>
+          <div class="fin-overview-grid">
+            <article class="panel form-panel fin-chart-card">
+              <div class="section-heading">
+                <h3>ورودی و خروجی در زمان (تومان)</h3>
+                <div class="fin-legend" aria-label="راهنمای نمودار">
+                  <span class="fin-legend-item"><span class="fin-swatch fin-swatch-in" aria-hidden="true"></span><span>ورودی (ستون یکدست)</span></span>
+                  <span class="fin-legend-item"><span class="fin-swatch fin-swatch-out" aria-hidden="true"></span><span>خروجی (ستون هاشوردار)</span></span>
+                </div>
+              </div>
+              <div id="fin-chart-wrap" class="fin-chart-wrap"></div>
+              <p id="fin-chart-focus-readout" class="muted fin-chart-readout" aria-live="polite"></p>
+              <details class="fin-chart-table-details">
+                <summary>جدول دقیق داده‌های نمودار</summary>
+                <div id="fin-chart-table"></div>
+              </details>
+            </article>
+            <aside class="panel form-panel fin-side-card">
+              <h3>وضعیت و پیگیری</h3>
+              <div id="fin-follow-up-links" class="fin-follow-up-links"></div>
+              <div class="section-heading fin-side-events-head">
+                <h3>خلاصهٔ رویدادها</h3>
+                <button id="fin-go-events" class="text-button" type="button">مشاهده همه رویدادها ←</button>
+              </div>
+              <div id="fin-overview-events"></div>
+            </aside>
+          </div>
+        </section>
+
+        <section id="fin-panel-ledger" data-fin-panel="ledger" hidden>
+          <div class="panel form-panel fin-ledger-toolbar">
+            <label>نوع ردیف
+              <select id="fin-ledger-kind">
+                <option value="all">همه انواع</option>
+                <option value="order_cash">دریافت بلیت</option>
+                <option value="income">ورودی دستی</option>
+                <option value="expense">هزینه</option>
+                <option value="refund">استرداد</option>
+                <option value="transfer">انتقال</option>
+                <option value="reversal">برگشت ثبت</option>
+              </select>
+            </label>
+            <label>جست‌وجو (شناسه، کد پیگیری، شرح)
+              <input id="fin-ledger-q" type="search" maxlength="100" placeholder="جست‌وجو با ارقام فارسی یا لاتین...">
+            </label>
+            <div class="actions">
+              <button id="fin-ledger-search-btn" class="button secondary small" type="button">جست‌وجو</button>
+              <a id="fin-export-csv" class="button secondary small" href="/api/finance/export.csv">خروجی CSV</a>
+            </div>
+          </div>
+          <div id="fin-ledger-list"></div>
+          <div id="fin-ledger-pager" class="pagination"></div>
+        </section>
+
+        <section id="fin-panel-events" data-fin-panel="events" hidden>
+          <div class="section-heading"><h3>برنامه‌ها در بازه</h3></div>
+          <p class="muted">آمار ثبت‌نام مربوط به کل عمر هر رویداد و مبالغ مطابق فیلتر مالی فعال است.</p>
+          <div id="fin-events-calendar"></div>
+          <div id="fin-events-calendar-pager" class="pagination"></div>
+          <div class="section-heading fin-events-cashflow-head"><h3>رویدادهای دارای گردش در بازه</h3></div>
+          <div id="fin-events-cashflow"></div>
+          <div id="fin-events-cashflow-pager" class="pagination"></div>
+        </section>
+
+        <section id="fin-panel-follow-up" data-fin-panel="follow-up" hidden>
+          <div class="fin-subtabs" role="tablist" aria-label="زیرگروه‌های نیازمند پیگیری">
+            <button type="button" class="button secondary small active" data-fin-bucket="pending_receipts">رسید در انتظار بررسی</button>
+            <button type="button" class="button secondary small" data-fin-bucket="unfulfilled">وصول بدون صدور بلیت</button>
+            <button type="button" class="button secondary small" data-fin-bucket="unassigned">حساب نامشخص</button>
+            <button type="button" class="button secondary small" data-fin-bucket="amount_mismatch">اختلاف مبلغ</button>
+          </div>
+          <p id="fin-follow-up-note" class="muted"></p>
+          <div id="fin-follow-up-list"></div>
+          <div id="fin-follow-up-pager" class="pagination"></div>
+        </section>
+
+        <section id="fin-panel-accounts" data-fin-panel="accounts" hidden>
+          <div class="fin-accounts-owner finance-owner-only" hidden>
+            <form id="fin-account-form" class="panel form-panel">
+              <h3>افزودن حساب جدید</h3>
+              <div class="form-grid">
+                <label>برچسب حساب<input id="fin-acc-name" name="name" maxlength="60" required placeholder="مثلاً: صندوق انجمن یا حساب بانک ملی"></label>
+                <label>نوع حساب
+                  <select id="fin-acc-kind" name="kind">
+                    <option value="bank">حساب بانکی</option>
+                    <option value="cash">صندوق نقدی</option>
+                  </select>
+                </label>
+              </div>
+              <small>شماره کامل کارت، شبا یا حساب را وارد نکنید؛ تنها برچسب کوتاه کافی است.</small>
+              <div class="form-actions">
+                <button class="button" type="submit">ایجاد حساب</button>
+                <a class="button secondary" href="/api/finance/backup.json">پشتیبان خصوصی شامل امور مالی</a>
+              </div>
+            </form>
+          </div>
+          <div id="fin-accounts-list"></div>
+        </section>
+      </section>
+
+      <dialog id="fin-entry-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-entry-title">
+        <div class="section-heading">
+          <h2 id="fin-entry-title">ثبت تراکنش دستی</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <form id="fin-entry-form">
+          <div class="form-grid">
+            <label>نوع تراکنش
+              <select id="fin-entry-kind" name="kind">
+                <option value="income">ورودی دستی</option>
+                <option value="expense">هزینه</option>
+                <option value="transfer">انتقال بین حساب‌ها</option>
+              </select>
+            </label>
+            <div class="jalali-field">
+              <label for="fin-entry-date">تاریخ تراکنش (شمسی)</label>
+              <div class="jalali-input-row">
+                <input id="fin-entry-date" name="date" type="text" dir="ltr" readonly required aria-haspopup="dialog" aria-controls="jalali-dialog">
+                <button id="fin-entry-date-open" class="button secondary small" type="button">انتخاب تاریخ</button>
+              </div>
+            </div>
+            <label>مبلغ (تومان صحیح)
+              <input id="fin-entry-amount" name="amount_toman" inputmode="numeric" required placeholder="مثلاً: ۲۵۰۰۰۰">
+            </label>
+            <label id="fin-entry-cat-wrap">دسته‌بندی
+              <select id="fin-entry-category" name="category"></select>
+            </label>
+            <label><span id="fin-entry-acc-label">حساب</span>
+              <select id="fin-entry-account" name="account_id" required></select>
+            </label>
+            <label id="fin-entry-to-wrap" hidden>حساب مقصد انتقال
+              <select id="fin-entry-to-account" name="to_account_id"></select>
+            </label>
+            <label id="fin-entry-event-wrap">رویداد مرتبط (اختیاری)
+              <select id="fin-entry-event" name="event_id"><option value="">بدون رویداد</option></select>
+            </label>
+            <label>مرجع سند یا کد پیگیری
+              <input id="fin-entry-reference" name="reference" maxlength="120" placeholder="شماره سند یا کد پیگیری">
+            </label>
+            <label class="full">شرح
+              <textarea id="fin-entry-note" name="note" rows="3" maxlength="500" required></textarea>
+            </label>
+          </div>
+          <p id="fin-entry-error" class="notice error" role="alert" hidden></p>
+          <div class="form-actions">
+            <button id="fin-entry-submit" class="button" type="submit">ثبت تراکنش</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="fin-order-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-order-title">
+        <div class="section-heading">
+          <h2 id="fin-order-title">جزئیات مالی سفارش</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <div id="fin-order-body"></div>
+      </dialog>
+
+      <dialog id="fin-detail-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-detail-title">
+        <div class="section-heading">
+          <h2 id="fin-detail-title">جزئیات ردیف مالی</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <div id="fin-detail-body"></div>
+      </dialog>
+
+      <dialog id="fin-outcome-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-outcome-title">
+        <div class="section-heading">
+          <h2 id="fin-outcome-title">ثبت نتیجهٔ رویداد</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <form id="fin-outcome-form">
+          <input type="hidden" id="fin-outcome-event-id">
+          <input type="hidden" id="fin-outcome-rev">
+          <p id="fin-outcome-event-name"></p>
+          <div class="form-grid">
+            <label>نتیجه
+              <select id="fin-outcome-value" required>
+                <option value="held">برگزار شد</option>
+                <option value="cancelled">لغو شد</option>
+              </select>
+            </label>
+            <label class="full">توضیح یا دلیل تغییر
+              <textarea id="fin-outcome-note" rows="3" maxlength="240" placeholder="در ویرایش دوم ذکر دلیل الزامی است"></textarea>
+            </label>
+          </div>
+          <p id="fin-outcome-error" class="notice error" role="alert" hidden></p>
+          <div class="form-actions"><button class="button" type="submit">ذخیره نتیجه</button></div>
+        </form>
+      </dialog>
       <dialog id="team-dialog" class="support-dialog" aria-labelledby="team-editor-title">
         <div class="section-heading"><h2 id="team-editor-title">مدیریت اعضای تیم</h2><form method="dialog"><button class="button secondary small">بستن</button></form></div>
         <p id="team-editor-captain"></p>
@@ -223,7 +487,7 @@
       </section>
       <section id="view-admins" data-panel="admins" hidden><form id="admin-form" class="panel form-panel"><h2>افزودن مدیر</h2><div class="form-grid"><label>شناسه عددی تلگرام<input name="user_id" inputmode="numeric" pattern="[0-9]+" required></label><label>سطح دسترسی<select name="role"><option value="admin">مدیر رویدادها</option><option value="checkin">فقط ثبت ورود</option></select></label></div><p class="muted">کاربر باید قبلا ربات را در گفتگوی خصوصی شروع کرده باشد</p><button class="button" type="submit">ثبت دسترسی</button></form><div id="admins-list"></div></section>
       <section id="view-settings" data-panel="settings" hidden>
-        <div class="settings-grid"><div class="panel form-panel"><span class="eyebrow">داده‌های قابل انتقال</span><h2>دریافت نسخه پشتیبان</h2><p>فایل شامل اطلاعات کاربران و سفارش‌ها است و باید در محل خصوصی و امن نگهداری شود</p><a class="button" href="/api/backup">دریافت پشتیبان JSON</a></div><div class="panel form-panel"><span class="eyebrow">مدیریت ظرفیت</span><h2>پاکسازی رزروهای منقضی</h2><p>رزروهایی که مهلت آن‌ها تمام شده آزاد می‌شوند تا ظرفیت دوباره در دسترس قرار بگیرد</p><button id="expire" class="button secondary">اجرای پاکسازی</button><p id="expire-result" role="status"></p></div></div>
+        <div class="settings-grid"><div class="panel form-panel"><span class="eyebrow">داده‌های قابل انتقال</span><h2>دریافت نسخه پشتیبان</h2><p>فایل شامل اطلاعات کاربران و سفارش‌ها است و باید در محل خصوصی و امن نگهداری شود</p><div class="actions"><a class="button" href="/api/backup">دریافت پشتیبان JSON</a><a class="button secondary finance-owner-only" href="/api/finance/backup.json" hidden>پشتیبان خصوصی شامل امور مالی</a></div></div><div class="panel form-panel"><span class="eyebrow">مدیریت ظرفیت</span><h2>پاکسازی رزروهای منقضی</h2><p>رزروهایی که مهلت آن‌ها تمام شده آزاد می‌شوند تا ظرفیت دوباره در دسترس قرار بگیرد</p><button id="expire" class="button secondary">اجرای پاکسازی</button><p id="expire-result" role="status"></p></div></div>
         <div class="panel form-panel">
           <h2>مسدودسازی‌های خودکار تلگرام</h2>
           <div id="telegram-abuse-blocks"></div>
