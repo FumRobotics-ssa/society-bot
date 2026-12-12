@@ -587,6 +587,24 @@ function toLatinYmdFromEpoch(epochSec) {
   return `${String(t.year).padStart(4, '0')}/${String(t.month).padStart(2, '0')}/${String(t.day).padStart(2, '0')}`;
 }
 
+function renderEventTicketCash(event) {
+  const { el } = fin.ctx;
+  const total = el('span', formatBigInt(event.ticket_cash_toman), 'numeric');
+  const breakdown = event.ticket_cash_by_tariff || {};
+  if (event.pricing_mode !== 'differentiated' && !breakdown.fum_student && !breakdown.general) return total;
+
+  const tariffs = [['fum_student', 'فردوسی'], ['general', 'عمومی']];
+  if (breakdown.fixed) tariffs.push(['fixed', 'تعرفهٔ یکسان']);
+  const list = el('ul', null, 'fin-tariff-breakdown');
+  for (const [group, label] of tariffs) {
+    const { payment_count = 0, amount_toman = '0' } = breakdown[group] ?? {};
+    list.append(el('li', `${label} · ${persianNumber(payment_count)} پرداخت · ${formatBigInt(amount_toman)}`));
+  }
+  const cell = el('div');
+  cell.append(total, list);
+  return cell;
+}
+
 function renderEventSection(containerId, pagerId, cursorKey, items, emptyTitle) {
   const { el, empty, table, button } = fin.ctx;
   const container = $(containerId);
@@ -631,7 +649,7 @@ function renderEventSection(containerId, pagerId, cursorKey, items, emptyTitle) 
         el('span', persianNumber(ev.approved_seats_count), 'numeric'),
         el('span', persianNumber(ev.issued_tickets_count), 'numeric'),
         checkinCell,
-        el('span', formatBigInt(ev.ticket_cash_toman), 'numeric'),
+        renderEventTicketCash(ev),
         el('span', formatBigInt(ev.manual_income_toman), 'numeric'),
         el('span', formatBigInt(ev.expense_toman), 'numeric'),
         el('span', formatBigInt(ev.refund_toman), 'numeric'),
