@@ -378,15 +378,25 @@
           <div id="fin-kpis" class="stats fin-kpis"></div>
           <div class="fin-overview-grid">
             <article class="panel form-panel fin-chart-card">
-              <div class="section-heading">
-                <h3>ورودی و خروجی در زمان (تومان)</h3>
+              <div class="fin-chart-header">
+                <div>
+                  <h3>ورودی و خروجی در زمان</h3>
+                  <p class="fin-chart-unit">مبالغ به تومان</p>
+                </div>
                 <div class="fin-legend" aria-label="راهنمای نمودار">
-                  <span class="fin-legend-item"><span class="fin-swatch fin-swatch-in" aria-hidden="true"></span><span>ورودی (ستون یکدست)</span></span>
-                  <span class="fin-legend-item"><span class="fin-swatch fin-swatch-out" aria-hidden="true"></span><span>خروجی (ستون هاشوردار)</span></span>
+                  <span class="fin-legend-item"><span class="fin-swatch fin-swatch-in" aria-hidden="true"></span>ورودی</span>
+                  <span class="fin-legend-item"><span class="fin-swatch fin-swatch-out" aria-hidden="true"></span>خروجی</span>
                 </div>
               </div>
               <div id="fin-chart-wrap" class="fin-chart-wrap"></div>
-              <p id="fin-chart-focus-readout" class="muted fin-chart-readout" aria-live="polite"></p>
+              <div id="fin-chart-focus-readout" class="fin-chart-readout" aria-live="polite" aria-atomic="true" hidden>
+                <bdi id="fin-chart-date" class="fin-chart-date"></bdi>
+                <dl>
+                  <div><dt>ورودی</dt><dd id="fin-chart-inflow"></dd></div>
+                  <div><dt>خروجی</dt><dd id="fin-chart-outflow"></dd></div>
+                  <div><dt>خالص</dt><dd id="fin-chart-net"></dd></div>
+                </dl>
+              </div>
               <details class="fin-chart-table-details">
                 <summary>جدول دقیق داده‌های نمودار</summary>
                 <div id="fin-chart-table"></div>

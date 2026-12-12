@@ -288,165 +288,159 @@ async function refreshSelectors(searchQuery = '') {
   }
 }
 
+function chartElement(tag, attributes) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  return node;
+}
+
+function chartScale(max) {
+  const approximateStep = (max + 4n) / 5n;
+  const magnitude = 10n ** BigInt(String(approximateStep).length - 1);
+  const step = [magnitude, 2n * magnitude, 5n * magnitude / 2n, 5n * magnitude, 10n * magnitude]
+    .find(candidate => candidate >= approximateStep);
+  const ticks = Number((max + step - 1n) / step);
+  return { step, ticks, ceiling: step * BigInt(ticks) };
+}
+
+function chartDateLabels(count, limit) {
+  const labels = Math.min(count, limit);
+  return new Set(Array.from({ length: labels }, (_, i) =>
+    labels === 1 ? 0 : Math.round(i * (count - 1) / (labels - 1))));
+}
+
 function renderChart(trend) {
   const { el, table } = fin.ctx;
   const wrap = $('fin-chart-wrap');
   const readout = $('fin-chart-focus-readout');
   const tableBox = $('fin-chart-table');
+  const tableDetails = tableBox.closest('details');
 
+  readout.hidden = tableDetails.hidden = !trend?.length;
   if (!trend?.length) {
     wrap.replaceChildren(el('p', 'داده‌ای برای نمایش نمودار در این بازه وجود ندارد.', 'muted'));
     tableBox.replaceChildren();
     return;
   }
 
-  let maxVal = 1n;
-  for (const b of trend) {
-    const inf = BigInt(b.inflow_toman);
-    const out = BigInt(b.outflow_toman);
-    if (inf > maxVal) maxVal = inf;
-    if (out > maxVal) maxVal = out;
+  const values = trend.map(bucket => [BigInt(bucket.inflow_toman), BigInt(bucket.outflow_toman)]);
+  let max = 0n;
+  for (const series of values) {
+    for (const value of series) if (value > max) max = value;
   }
 
+  const height = 200;
+  const width = 640;
   const count = trend.length;
-  const padLeft = 72;
-  const padRight = 24;
-  const padTop = 20;
-  const padBottom = 46;
-  const slotWidth = Math.max(28, Math.floor(640 / Math.max(count, 1)));
-  const plotWidth = Math.max(360, count * slotWidth);
-  const svgWidth = padLeft + plotWidth + padRight;
-  const plotHeight = 200;
-  const svgHeight = padTop + plotHeight + padBottom;
+  const slot = width / count;
+  const barWidth = Math.min(20, slot * .31);
+  const gap = Math.min(5, slot * .12);
+  const { step, ticks, ceiling } = chartScale(max || 4n);
+  const frame = el('div', null, 'fin-chart-frame');
+  const axis = el('div', null, 'fin-chart-axis');
+  const dates = el('div', null, 'fin-chart-dates');
+  axis.setAttribute('aria-hidden', 'true');
+  dates.setAttribute('aria-hidden', 'true');
 
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${svgWidth} ${svgHeight}`);
-  svg.setAttribute('class', 'fin-svg');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', 'نمودار ستونی ورودی و خروجی در زمان بر حسب تومان');
-
-  const titleEl = document.createElementNS(SVG_NS, 'title');
-  titleEl.textContent = 'نمودار ورودی و خروجی مالی بر حسب تومان';
-  svg.append(titleEl);
-
-  const defs = document.createElementNS(SVG_NS, 'defs');
-  const pattern = document.createElementNS(SVG_NS, 'pattern');
-  pattern.setAttribute('id', 'fin-outflow-hatch');
-  pattern.setAttribute('patternUnits', 'userSpaceOnUse');
-  pattern.setAttribute('width', '6');
-  pattern.setAttribute('height', '6');
-  pattern.setAttribute('patternTransform', 'rotate(45)');
-  const patBg = document.createElementNS(SVG_NS, 'rect');
-  patBg.setAttribute('width', '6');
-  patBg.setAttribute('height', '6');
-  patBg.setAttribute('fill', '#191919');
-  const patLine = document.createElementNS(SVG_NS, 'line');
-  patLine.setAttribute('x1', '0');
-  patLine.setAttribute('y1', '0');
-  patLine.setAttribute('x2', '0');
-  patLine.setAttribute('y2', '6');
-  patLine.setAttribute('stroke', '#74A2F0');
-  patLine.setAttribute('stroke-width', '3');
-  pattern.append(patBg, patLine);
+  const svg = chartElement('svg', {
+    viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', class: 'fin-svg',
+    role: 'group', 'aria-label': 'نمودار ستونی ورود و خروج وجه به تومان',
+  });
+  const defs = chartElement('defs', {});
+  const pattern = chartElement('pattern', {
+    id: 'fin-outflow-hatch', width: 7, height: 7,
+    patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
+  });
+  pattern.append(
+    chartElement('rect', { width: 7, height: 7, class: 'fin-hatch-bg' }),
+    chartElement('path', { d: 'M 0 0 V 7', class: 'fin-hatch-stripe' }),
+  );
   defs.append(pattern);
   svg.append(defs);
 
-  const ticks = 4;
+  const compact = new Intl.NumberFormat('fa-IR', { notation: 'compact', maximumFractionDigits: 2 });
   for (let i = 0; i <= ticks; i++) {
-    const y = padTop + Math.round((plotHeight * (ticks - i)) / ticks);
-    const grid = document.createElementNS(SVG_NS, 'line');
-    grid.setAttribute('x1', String(padLeft));
-    grid.setAttribute('x2', String(padLeft + plotWidth));
-    grid.setAttribute('y1', String(y));
-    grid.setAttribute('y2', String(y));
-    grid.setAttribute('class', i === 0 ? 'fin-svg-baseline' : 'fin-svg-grid');
-    svg.append(grid);
-
-    const tickVal = (maxVal * BigInt(i)) / BigInt(ticks);
-    const lbl = document.createElementNS(SVG_NS, 'text');
-    lbl.setAttribute('x', String(padLeft - 8));
-    lbl.setAttribute('y', String(y + 4));
-    lbl.setAttribute('text-anchor', 'end');
-    lbl.setAttribute('class', 'fin-svg-label');
-    lbl.textContent = formatBigInt(tickVal);
-    svg.append(lbl);
+    const position = (ticks - i) / ticks;
+    const label = el('span', compact.format(step * BigInt(i)));
+    label.style.top = `${position * 100}%`;
+    axis.append(label);
+    svg.append(chartElement('line', {
+      x1: 0, x2: width, y1: position * height, y2: position * height, 'aria-hidden': 'true',
+      class: i === 0 ? 'fin-svg-baseline' : 'fin-svg-grid',
+    }));
   }
 
-  const yAxis = document.createElementNS(SVG_NS, 'line');
-  yAxis.setAttribute('x1', String(padLeft));
-  yAxis.setAttribute('x2', String(padLeft));
-  yAxis.setAttribute('y1', String(padTop));
-  yAxis.setAttribute('y2', String(padTop + plotHeight));
-  yAxis.setAttribute('class', 'fin-svg-axis');
-  svg.append(yAxis);
-
-  const scaleHeight = valStr => {
-    const val = BigInt(valStr);
-    if (val <= 0n) return 0;
-    const h = Number((val * BigInt(plotHeight) * 1000n) / maxVal) / 1000;
-    return Math.max(3, Math.round(h));
-  };
-
-  const labelStride = Math.max(1, Math.ceil(count / 8));
-  trend.forEach((b, idx) => {
-    const xBase = padLeft + idx * slotWidth;
-    const barW = Math.max(6, Math.min(18, Math.floor((slotWidth - 8) / 2)));
-    const gap = 3;
-    const groupX = xBase + Math.floor((slotWidth - (barW * 2 + gap)) / 2);
-
-    const inH = scaleHeight(b.inflow_toman);
-    const outH = scaleHeight(b.outflow_toman);
-
-    const g = document.createElementNS(SVG_NS, 'g');
-    g.setAttribute('class', 'fin-bar-group');
-    g.setAttribute('tabindex', '0');
-    g.setAttribute('role', 'button');
-    const rangeLabel = b.from === b.to ? persianNumber(b.from) : `${persianNumber(b.from)} تا ${persianNumber(b.to)}`;
-    const summaryText = `${rangeLabel}: ورودی ${formatToman(b.inflow_toman)}، خروجی ${formatToman(b.outflow_toman)}، خالص ${formatToman(b.net_toman)}`;
-    g.setAttribute('aria-label', summaryText);
-
-    const rIn = document.createElementNS(SVG_NS, 'rect');
-    rIn.setAttribute('x', String(groupX));
-    rIn.setAttribute('y', String(padTop + plotHeight - inH));
-    rIn.setAttribute('width', String(barW));
-    rIn.setAttribute('height', String(inH));
-    rIn.setAttribute('rx', '2');
-    rIn.setAttribute('class', 'fin-bar-in');
-
-    const rOut = document.createElementNS(SVG_NS, 'rect');
-    rOut.setAttribute('x', String(groupX + barW + gap));
-    rOut.setAttribute('y', String(padTop + plotHeight - outH));
-    rOut.setAttribute('width', String(barW));
-    rOut.setAttribute('height', String(outH));
-    rOut.setAttribute('rx', '2');
-    rOut.setAttribute('class', 'fin-bar-out');
-
-    const showReadout = () => { readout.textContent = summaryText; };
-    g.addEventListener('focus', showReadout);
-    g.addEventListener('mouseenter', showReadout);
-    g.addEventListener('click', showReadout);
-    g.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        showReadout();
-      }
+  const summaryDate = $('fin-chart-date');
+  const summaryInflow = $('fin-chart-inflow');
+  const summaryOutflow = $('fin-chart-outflow');
+  const summaryNet = $('fin-chart-net');
+  const desktopLabels = chartDateLabels(count, 7);
+  const mobileLabels = chartDateLabels(count, 4);
+  let selectedGroup;
+  let initialSelection;
+  let latestActivity;
+  trend.forEach((bucket, index) => {
+    const center = slot * (index + .5);
+    const rangeLabel = bucket.from === bucket.to
+      ? persianNumber(bucket.from)
+      : `${persianNumber(bucket.from)} تا ${persianNumber(bucket.to)}`;
+    const group = chartElement('g', {
+      class: 'fin-bar-group', tabindex: 0, role: 'button', 'aria-pressed': 'false',
+      'aria-label': `${rangeLabel}: ورودی ${formatToman(bucket.inflow_toman)}، خروجی ${formatToman(bucket.outflow_toman)}، خالص ${formatToman(bucket.net_toman)}`,
+    });
+    group.append(chartElement('rect', {
+      x: slot * index + 1, y: 1, width: slot - 2, height: height - 2,
+      rx: 4, class: 'fin-bar-hit', 'aria-hidden': 'true',
+    }));
+    values[index].forEach((value, series) => {
+      if (value <= 0n) return;
+      const barHeight = Number((value * BigInt(height) * 1000n) / ceiling) / 1000;
+      group.append(chartElement('rect', {
+        x: series ? center + gap / 2 : center - gap / 2 - barWidth,
+        y: height - barHeight, width: barWidth, height: barHeight, rx: 2,
+        class: series ? 'fin-bar-out' : 'fin-bar-in', 'aria-hidden': 'true',
+      }));
     });
 
-    g.append(rIn, rOut);
-    svg.append(g);
+    const select = () => {
+      if (selectedGroup === group) return;
+      selectedGroup?.setAttribute('aria-pressed', 'false');
+      group.setAttribute('aria-pressed', 'true');
+      selectedGroup = group;
+      summaryDate.textContent = rangeLabel;
+      summaryInflow.textContent = formatBigInt(bucket.inflow_toman);
+      summaryOutflow.textContent = formatBigInt(bucket.outflow_toman);
+      summaryNet.textContent = formatBigInt(bucket.net_toman);
+    };
+    group.addEventListener('focus', select);
+    group.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') select(); });
+    group.addEventListener('click', select);
+    group.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        select();
+      }
+    });
+    svg.append(group);
+    initialSelection = select;
+    if (values[index].some(value => value > 0n)) latestActivity = select;
 
-    if (idx % labelStride === 0 || idx === count - 1) {
-      const xLbl = document.createElementNS(SVG_NS, 'text');
-      xLbl.setAttribute('x', String(xBase + Math.floor(slotWidth / 2)));
-      xLbl.setAttribute('y', String(padTop + plotHeight + 20));
-      xLbl.setAttribute('text-anchor', 'middle');
-      xLbl.setAttribute('class', 'fin-svg-label');
-      xLbl.textContent = b.from === b.to ? persianNumber(b.from.slice(5)) : persianNumber(b.from.slice(0, 7));
-      svg.append(xLbl);
+    if (desktopLabels.has(index) || mobileLabels.has(index)) {
+      const label = el('span', bucket.from === bucket.to
+        ? persianNumber(bucket.from.slice(5))
+        : persianNumber(bucket.from.slice(0, 7)));
+      label.style.setProperty('--date-position', `${100 * center / width}%`);
+      if (!mobileLabels.has(index)) label.classList.add('fin-date-wide');
+      if (!desktopLabels.has(index)) label.classList.add('fin-date-narrow');
+      if (count > 1 && index === 0) label.classList.add('fin-date-first');
+      if (count > 1 && index === count - 1) label.classList.add('fin-date-last');
+      dates.append(label);
     }
   });
 
-  wrap.replaceChildren(svg);
+  frame.append(axis, svg, dates);
+  wrap.replaceChildren(frame);
+  (latestActivity || initialSelection)();
 
   table(tableBox, ['بازه (شمسی)', 'ورودی (تومان)', 'هزینه (تومان)', 'استرداد (تومان)', 'کل خروجی (تومان)', 'خالص (تومان)'],
     trend.map(b => [
@@ -1376,13 +1370,15 @@ async function openEntryDetail(entryId, triggerButton = null) {
 export function clearFinance() {
   fin.accounts = [];
   fin.catalogEvents = [];
+  $('fin-chart-focus-readout').hidden = true;
   resetCursors();
   for (const id of ['fin-entry-dialog', 'fin-order-dialog', 'fin-detail-dialog', 'fin-outcome-dialog', 'fin-account-rename-dialog']) {
     const dlg = $(id);
     if (dlg?.open) dlg.close();
   }
   for (const id of [
-    'fin-kpis', 'fin-chart-wrap', 'fin-chart-table', 'fin-follow-up-links',
+    'fin-kpis', 'fin-chart-wrap', 'fin-chart-table', 'fin-chart-date',
+    'fin-chart-inflow', 'fin-chart-outflow', 'fin-chart-net', 'fin-follow-up-links',
     'fin-overview-events', 'fin-ledger-list', 'fin-events-calendar',
     'fin-events-cashflow', 'fin-follow-up-list', 'fin-accounts-list',
     'fin-order-body', 'fin-detail-body',
