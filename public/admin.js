@@ -50,7 +50,6 @@ const number = (value) => faNumber.format(Number(value) || 0);
 const array = (value, key) => Array.isArray(value) ? value : (value?.[key] || value?.items || value?.data || []);
 const yes = (value) => value === true || value === 1 || value === '1';
 
-const desktopTableMQ = window.matchMedia('(min-width: 1024px)');
 const mobileNavMQ = window.matchMedia('(max-width: 900px)');
 const reducedMotionMQ = window.matchMedia('(prefers-reduced-motion: reduce)');
 const scrollBehaviour = () => (reducedMotionMQ.matches ? 'auto' : 'smooth');
@@ -101,6 +100,8 @@ let toastTimer;
 let userSearchTimer;
 let eventFormTrigger = null;
 let supportOpener = null;
+let orderDetailOpener = null;
+let mobileMenuReturnFocus = true;
 let financeModule = null;
 let financeModulePromise = null;
 
@@ -336,6 +337,21 @@ function link(label, href, classes = 'button secondary small', newTab = false, a
   return node;
 }
 
+function copyButton(rawValue, label = 'کپی', ariaLabel = 'کپی مقدار') {
+  const btn = el('button', label, 'button secondary small');
+  btn.type = 'button';
+  btn.setAttribute('aria-label', ariaLabel);
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(String(rawValue ?? ''));
+      toast('مقدار کپی شد');
+    } catch {
+      toast('کپی در حافظه موقت ممکن نشد');
+    }
+  });
+  return btn;
+}
+
 function table(container, headings, rows, options = {}) {
   const {
     caption = '',
@@ -347,6 +363,7 @@ function table(container, headings, rows, options = {}) {
     wrapRegionLabel = '',
     wrapFocusable = false,
     cellClasses = [],
+    responsive = true,
   } = options;
 
   if (!rows.length) {
@@ -356,7 +373,7 @@ function table(container, headings, rows, options = {}) {
     return empty(container, emptyTitle, emptyMessage);
   }
 
-  const wrap = el('div', null, 'table-wrap');
+  const wrap = el('div', null, 'table-wrap' + (responsive ? ' table-responsive' : ''));
   if (wrapFocusable) wrap.tabIndex = 0;
   if (wrapRegionLabel) {
     wrap.setAttribute('role', 'region');
@@ -375,8 +392,19 @@ function table(container, headings, rows, options = {}) {
     const row = el('tr');
     values.forEach((value, idx) => {
       const cell = el('td', null, cellClasses[idx] || null);
-      if (value instanceof Node) cell.append(value);
-      else cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+      const heading = headings[idx];
+      if (responsive && heading) {
+        const lbl = el('span', heading, 'cell-label');
+        lbl.setAttribute('aria-hidden', 'true');
+        const valSpan = el('span', null, 'cell-value');
+        if (value instanceof Node) valSpan.append(value);
+        else valSpan.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+        cell.append(lbl, valSpan);
+      } else if (value instanceof Node) {
+        cell.append(value);
+      } else {
+        cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+      }
       row.append(cell);
     });
     body.append(row);
@@ -782,8 +810,8 @@ async function showOverview(snapshot, signal) {
     ['users', 'شرکت‌کننده', data.users ?? 0, () => navigate('users')],
   ];
 
-  $('stats').replaceChildren(...statDefs.map(([, label, val, onClick]) => {
-    const card = el('button', null, 'stat stat-link');
+  $('stats').replaceChildren(...statDefs.map(([key, label, val, onClick]) => {
+    const card = el('button', null, 'stat stat-link' + (key === 'pending' ? ' stat-priority' : ''));
     card.type = 'button';
     card.append(el('span', number(val), 'value'), el('span', label, 'label'));
     card.addEventListener('click', onClick);
@@ -981,78 +1009,6 @@ function buildOrderViewModel(order) {
   };
 }
 
-function orderRowActions(order, vmOrTotal, isTeamLegacy = false) {
-  const vm = typeof vmOrTotal === 'object' && vmOrTotal !== null
-    ? vmOrTotal
-    : { total: Number(vmOrTotal), isTeam: Boolean(isTeamLegacy), eventTitle: eventName(order), participantName: person(order) };
-  const total = vm.total;
-  const isTeam = vm.isTeam;
-  const actions = el('div', null, 'actions');
-  const optionItems = [];
-
-  if (order.receipt_file_id) {
-    actions.append(link('مشاهده رسید', '/api/orders/' + encodeURIComponent(order.id) + '/receipt', 'button secondary small', true, `مشاهده رسید سفارش ${order.id}`));
-  }
-
-  if (order.status === 'pending') {
-    actions.append(button('تأیید پرداخت', async () => {
-      if (!confirm('واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟')) return;
-      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: true } });
-      invalidateCatalogs('events', 'audienceEvents');
-      await load({ preserveContent: true });
-      toast('پرداخت تأیید شد');
-    }, 'button small', `تأیید پرداخت سفارش ${order.id}`));
-
-    optionItems.push(button('رد پرداخت', async () => {
-      if (!confirm('رسید این سفارش رد شود؟')) return;
-      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: false } });
-      invalidateCatalogs('events', 'audienceEvents');
-      await load({ preserveContent: true });
-      toast('پرداخت رد شد');
-    }, 'button danger small', `رد پرداخت سفارش ${order.id}`));
-  }
-
-  if (state.me?.finance_enabled && vm.total > 0) {
-    optionItems.push(button('جزئیات مالی', async () => {
-      await navigate('finance', { focusTitle: false });
-      if (!$('page-error').hidden || state.view !== 'finance') return;
-      await openFinanceOrderView(order.id);
-    }, 'button secondary small', `جزئیات مالی سفارش ${order.id}`));
-  }
-
-  if (isTeam) {
-    if (order.team_document_name) {
-      optionItems.push(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document', 'button secondary small', false, `دانلود مستندات فنی سفارش ${order.id}`));
-    }
-    if (['reserved', 'pending', 'approved'].includes(order.status)) {
-      optionItems.push(button('مدیریت اعضا', () => showTeamEditor(order.id), 'button secondary small', `مدیریت اعضا سفارش ${order.id}`));
-    }
-  }
-
-  if (order.status === 'expired' && total > 0) {
-    optionItems.push(button('تأیید پرداخت و صدور بلیت', async () => {
-      const details = `${isTeam ? order.team_name : person(order)} · ${eventName(order)}\n${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'} · ${number(total)} تومان`;
-      if (!confirm(`${details}\n\nواریز این مبلغ را در حساب مقصد بررسی کرده‌اید و بلیت صادر شود؟`)) return;
-      const saved = await api('/api/orders/' + encodeURIComponent(order.id) + '/approve-expired-payment', { method: 'POST', body: { confirmed: true } });
-      invalidateCatalogs('events', 'audienceEvents');
-      await load({ preserveContent: true });
-      toast(saved.already_reviewed ? 'این سفارش قبلاً تأیید شده است' : 'بلیت صادر شد و پیام آن در صف ارسال قرار گرفت');
-    }, 'button small', `تأیید پرداخت و صدور بلیت سفارش ${order.id}`));
-  }
-
-  if (optionItems.length) {
-    const details = el('details', null, 'order-options');
-    const summary = el('summary', 'گزینه‌های سفارش');
-    summary.setAttribute('aria-label', `گزینه‌های سفارش ${order.id}`);
-    const menu = el('div', null, 'order-options-menu');
-    menu.append(...optionItems);
-    details.append(summary, menu);
-    actions.append(details);
-  }
-
-  return actions;
-}
-
 function buildTeamMembersNode(vm) {
   if (!vm.isTeam) return null;
   const wrap = el('div');
@@ -1065,104 +1021,244 @@ function buildTeamMembersNode(vm) {
   return wrap;
 }
 
+function orderActionButtons(order, vm, { onMutated = null, includeFinance = true } = {}) {
+  const total = vm.total;
+  const isTeam = vm.isTeam;
+  const buttons = [];
+
+  if (order.status === 'pending') {
+    buttons.push(button('تأیید پرداخت', async () => {
+      if (!confirm('واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟')) return;
+      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: true } });
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      if (onMutated) await onMutated();
+      toast('پرداخت تأیید شد');
+    }, 'button small', `تأیید پرداخت سفارش ${order.id}`));
+
+    buttons.push(button('رد پرداخت', async () => {
+      if (!confirm('رسید این سفارش رد شود؟')) return;
+      await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: false } });
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      if (onMutated) await onMutated();
+      toast('پرداخت رد شد');
+    }, 'button danger small', `رد پرداخت سفارش ${order.id}`));
+  }
+
+  if (order.status === 'expired' && total > 0) {
+    buttons.push(button('تأیید پرداخت و صدور بلیت', async () => {
+      const details = `${isTeam ? order.team_name : person(order)} · ${eventName(order)}\n${number(order.quantity)} ${isTeam ? 'نفر' : 'بلیت'} · ${number(total)} تومان`;
+      if (!confirm(`${details}\n\nواریز این مبلغ را در حساب مقصد بررسی کرده‌اید و بلیت صادر شود؟`)) return;
+      const saved = await api('/api/orders/' + encodeURIComponent(order.id) + '/approve-expired-payment', { method: 'POST', body: { confirmed: true } });
+      invalidateCatalogs('events', 'audienceEvents');
+      await load({ preserveContent: true });
+      if (onMutated) await onMutated();
+      toast(saved.already_reviewed ? 'این سفارش قبلاً تأیید شده است' : 'بلیت صادر شد و پیام آن در صف ارسال قرار گرفت');
+    }, 'button small', `تأیید پرداخت و صدور بلیت سفارش ${order.id}`));
+  }
+
+  if (isTeam) {
+    if (['reserved', 'pending', 'approved'].includes(order.status)) {
+      buttons.push(button('مدیریت اعضا', () => showTeamEditor(order.id), 'button secondary small', `مدیریت اعضا سفارش ${order.id}`));
+    }
+    if (order.team_document_name) {
+      buttons.push(link('دانلود مستندات فنی', '/api/orders/' + encodeURIComponent(order.id) + '/team/document', 'button secondary small', false, `دانلود مستندات فنی سفارش ${order.id}`));
+    }
+  }
+
+  if (includeFinance && state.me?.finance_enabled && vm.total > 0) {
+    buttons.push(button('جزئیات مالی', async () => {
+      const dlg = $('order-detail-dialog');
+      if (dlg?.open) dlg.close();
+      await navigate('finance', { focusTitle: false });
+      if (!$('page-error').hidden || state.view !== 'finance') return;
+      await openFinanceOrderView(order.id);
+    }, 'button secondary small', `جزئیات مالی سفارش ${order.id}`));
+  }
+
+  return buttons;
+}
+
+function buildOrderFacts(order, vm) {
+  const facts = el('dl', null, 'facts');
+  const idRow = el('span', null, 'copy-row');
+  idRow.append(ltr(vm.id), copyButton(vm.id, 'کپی شناسه', `کپی شماره سفارش ${vm.id}`));
+  const rows = [
+    ['شمارهٔ سفارش', idRow],
+    ['شرکت‌کننده', vm.participantName],
+    ['رویداد', vm.eventTitle],
+    ['مبلغ سفارش', el('span', vm.amountText, 'numeric')],
+    ['تعداد و تعرفه', `${vm.quantityLabel} · ${vm.tariffLabel}`],
+    ['زمان ثبت', date(order.created_at)],
+  ];
+  if (order.reviewed_at) rows.push(['زمان بررسی', date(order.reviewed_at)]);
+  if (vm.isTeam) {
+    rows.push(['نام تیم', vm.teamName || '—']);
+    if (vm.teamMembers.length) rows.push(['اعضای تیم', vm.teamMembers.join('، ')]);
+  }
+  for (const [label, val] of rows) {
+    const dt = el('dt', label);
+    const dd = el('dd');
+    if (val instanceof Node) dd.append(val);
+    else dd.textContent = val;
+    facts.append(dt, dd);
+  }
+  return facts;
+}
+
+async function openOrderDetail(orderId, opener = null) {
+  const dialog = $('order-detail-dialog');
+  const body = $('order-detail-body');
+  if (opener) orderDetailOpener = opener;
+  else if (!dialog.open) orderDetailOpener = document.activeElement;
+
+  body.replaceChildren(el('p', 'در حال دریافت جزئیات سفارش…', 'muted'));
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const localOrder = state.ordersData?.find((o) => String(o.id) === String(orderId));
+    const res = await api('/api/orders/' + encodeURIComponent(orderId));
+    const order = res.order || localOrder;
+    if (!order) throw new Error('سفارش پیدا نشد');
+    const vm = buildOrderViewModel(order);
+
+    const headSummary = el('div', null, 'detail-head-summary');
+    headSummary.append(el('h3', vm.eventTitle), badge(vm.status));
+
+    const receiptSection = el('section', null, 'detail-section');
+    receiptSection.append(el('h4', 'رسید و پیوست پرداخت'));
+    if (order.receipt_file_id) {
+      const receiptUrl = '/api/orders/' + encodeURIComponent(order.id) + '/receipt';
+      const receiptActions = el('div', null, 'actions');
+      receiptActions.append(link('مشاهده رسید', receiptUrl, 'button secondary small', true, `مشاهده رسید سفارش ${order.id}`));
+      if (!order.receipt_type || order.receipt_type === 'photo') {
+        const previewContainer = el('div');
+        const previewBtn = el('button', 'پیش‌نمایش تصویر رسید', 'button secondary small');
+        previewBtn.type = 'button';
+        previewBtn.addEventListener('click', () => {
+          previewBtn.disabled = true;
+          const statusNote = el('p', 'در حال بارگذاری تصویر رسید…', 'muted');
+          const img = el('img', null, 'detail-receipt-preview');
+          img.alt = `رسید سفارش ${order.id}`;
+          img.decoding = 'async';
+          img.addEventListener('load', () => statusNote.remove(), { once: true });
+          img.addEventListener('error', () => {
+            statusNote.textContent = 'پیش‌نمایش تصویر در دسترس نیست؛ از دکمهٔ «مشاهده رسید» استفاده کنید.';
+            img.remove();
+            previewBtn.disabled = false;
+          }, { once: true });
+          img.src = receiptUrl;
+          previewContainer.replaceChildren(statusNote, img);
+        });
+        receiptActions.append(previewBtn);
+        receiptSection.append(receiptActions, previewContainer);
+      } else {
+        receiptSection.append(el('p', `نوع پیوست: ${order.receipt_type}`, 'muted'), receiptActions);
+      }
+    } else {
+      receiptSection.append(el('p', 'رسیدی برای این سفارش ثبت نشده است.', 'muted'));
+    }
+
+    const actionButtons = orderActionButtons(order, vm, {
+      onMutated: () => openOrderDetail(order.id),
+    });
+    const actionSection = el('section', null, 'detail-section detail-section-action');
+    actionSection.append(el('h4', 'اقدامات بررسی سفارش'));
+    if (actionButtons.length) {
+      const wrap = el('div', null, 'actions');
+      wrap.append(...actionButtons);
+      actionSection.append(wrap);
+    } else {
+      actionSection.append(el('p', 'اقدام تغییردهنده‌ای برای وضعیت فعلی این سفارش وجود ندارد.', 'muted'));
+    }
+
+    body.replaceChildren(headSummary, buildOrderFacts(order, vm), receiptSection, actionSection);
+  } catch (error) {
+    body.replaceChildren(el('p', error.message || 'دریافت جزئیات سفارش ممکن نشد', 'notice error'));
+  }
+}
+
 function renderOrdersList() {
   const container = $('orders-list');
-  const data = state.ordersData || [];
-  const hasFilters = Boolean($('order-status').value !== 'pending' || $('orders-event').value);
+  const raw = state.ordersData || [];
+  const searchVal = latinNumber(($('orders-search')?.value || '').trim()).toLowerCase();
+  const data = searchVal
+    ? raw.filter((order) => {
+      const vm = buildOrderViewModel(order);
+      const haystack = `${vm.id} ${vm.participantName} ${vm.eventTitle} ${vm.teamName}`.toLowerCase();
+      return haystack.includes(searchVal);
+    })
+    : raw;
+
+  const countEl = $('orders-count');
+  if (countEl) {
+    countEl.textContent = searchVal
+      ? `${number(data.length)} از ${number(raw.length)} سفارش`
+      : `${number(data.length)} سفارش`;
+  }
+
+  const hasFilters = Boolean($('order-status').value || $('orders-event').value || searchVal);
   const clearFilters = async () => {
-    $('order-status').value = 'pending';
+    if ($('orders-search')) $('orders-search').value = '';
+    const statusChanged = $('order-status').value !== '' || $('orders-event').value !== '';
+    $('order-status').value = '';
     $('orders-event').value = '';
     state.pages.orders = 0;
-    await load();
+    if (statusChanged) await load();
+    else renderOrdersList();
   };
 
-  if (!data.length) {
-    table(container, [], [], {
-      hasFilters: Boolean($('order-status').value || $('orders-event').value),
-      onClearFilters: async () => {
-        $('order-status').value = '';
-        $('orders-event').value = '';
-        state.pages.orders = 0;
-        await load();
-      },
-      emptyTitle: 'سفارشی ثبت نشده',
-      emptyMessage: 'با تغییر فیلترها می‌توانید سفارش‌های دیگر را ببینید',
-    });
-    pager(container, 'orders', 0);
-    return;
-  }
+  table(container, ['رویداد و سفارش', 'شرکت‌کننده', 'مبلغ', 'وضعیت', 'عملیات'], data.map((order) => {
+    const vm = buildOrderViewModel(order);
+    const col1 = el('div');
+    col1.append(el('strong', vm.eventTitle), ltr(vm.id, 'mono ref'));
 
-  if (desktopTableMQ.matches) {
-    table(container, ['سفارش و شرکت‌کننده', 'رویداد', 'مبلغ', 'وضعیت', 'اقدام'], data.map((order) => {
-      const vm = buildOrderViewModel(order);
-      const col1 = el('div');
-      col1.append(ltr(vm.id), el('div', vm.participantName));
-      const teamNode = buildTeamMembersNode(vm);
-      if (teamNode) col1.append(teamNode);
+    const col2 = el('div');
+    col2.append(el('div', vm.participantName));
+    const teamNode = buildTeamMembersNode(vm);
+    if (teamNode) col2.append(teamNode);
 
-      const col3 = el('div');
-      col3.append(
-        el('span', vm.amountText, 'order-amount-main'),
-        el('span', vm.quantityLabel, 'order-amount-sub'),
-        el('span', vm.tariffLabel, 'order-amount-sub'),
-      );
-      return [col1, vm.eventTitle, col3, badge(vm.status), orderRowActions(order, vm)];
-    }), {
-      caption: 'فهرست سفارش‌ها و پرداخت‌ها',
-      tableClass: 'orders-table',
-      cellClasses: ['cell-wrap', 'cell-wrap', '', '', ''],
-    });
-  } else {
-    const list = el('div', null, 'orders-cards');
-    for (const order of data) {
-      const vm = buildOrderViewModel(order);
-      const card = el('article', null, 'order-card');
-      const head = el('div', null, 'order-card-head');
-      const titleBox = el('div', null, 'order-card-title');
-      titleBox.append(el('strong', vm.participantName));
-      const teamNode = buildTeamMembersNode(vm);
-      if (teamNode) titleBox.append(teamNode);
-      head.append(titleBox, badge(vm.status));
+    const col3 = el('div');
+    col3.append(
+      el('span', vm.amountText, 'order-amount-main'),
+      el('span', `${vm.quantityLabel} · ${vm.tariffLabel}`, 'order-amount-sub'),
+    );
 
-      const meta = el('div', null, 'order-card-meta');
-      meta.append(ltr(vm.id), el('span', vm.eventTitle));
-
-      const summary = el('div', null, 'order-card-summary');
-      summary.append(el('span', vm.amountText, 'order-amount-main'), el('span', `${vm.quantityLabel} · ${vm.tariffLabel}`, 'order-amount-sub'));
-
-      card.append(head, meta, summary, orderRowActions(order, vm));
-      list.append(card);
+    const actions = el('div', null, 'actions');
+    const detailBtn = button('جزئیات', () => openOrderDetail(order.id, detailBtn), 'button secondary small', `جزئیات سفارش ${order.id}`);
+    actions.append(detailBtn);
+    if (order.status === 'pending') {
+      actions.append(button('تأیید پرداخت', async () => {
+        if (!confirm('واریز این مبلغ را در حساب مقصد بررسی کرده‌اید و پرداخت تأیید شود؟')) return;
+        await api('/api/orders/' + encodeURIComponent(order.id) + '/review', { method: 'POST', body: { approve: true } });
+        invalidateCatalogs('events', 'audienceEvents');
+        await load({ preserveContent: true });
+        toast('پرداخت تأیید شد');
+      }, 'button small', `تأیید پرداخت سفارش ${order.id}`));
     }
-    container.replaceChildren(list);
-  }
-  pager(container, 'orders', data.length);
-  void hasFilters;
-  void clearFilters;
+    return [col1, col2, col3, badge(vm.status), actions];
+  }), {
+    caption: 'فهرست سفارش‌ها و پرداخت‌ها',
+    tableClass: 'orders-table',
+    cellClasses: ['cell-wrap', 'cell-wrap', '', '', ''],
+    hasFilters,
+    onClearFilters: clearFilters,
+    emptyTitle: searchVal ? 'سفارشی با این جست‌وجو پیدا نشد' : 'سفارشی ثبت نشده',
+    emptyMessage: searchVal ? 'عبارت دیگری جست‌وجو کنید یا فیلترها را پاک کنید' : 'با تغییر فیلترها می‌توانید سفارش‌های دیگر را ببینید',
+  });
+  pager(container, 'orders', raw.length);
 }
 
 async function renderFocusedOrder(signal) {
   const box = $('orders-focused');
-  if (!state.focusedOrderId) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  try {
-    const { order } = await api('/api/orders/' + encodeURIComponent(state.focusedOrderId), { signal });
-    const vm = buildOrderViewModel(order);
-    const header = el('div', null, 'section-heading');
-    header.append(el('h3', `سفارش انتخاب‌شده: ${order.id}`), button('بستن نمایش موردی', () => { state.focusedOrderId = null; renderFocusedOrder(); }));
-    box.replaceChildren(
-      header,
-      el('p', `${vm.participantName} · ${vm.eventTitle} · ${vm.amountText} · ${statusNames[order.status] || order.status}`),
-      orderRowActions(order, vm),
-    );
-    box.hidden = false;
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    box.replaceChildren(el('p', error.message || 'سفارش پیدا نشد', 'notice error'));
-    box.hidden = false;
-  }
+  box.hidden = true;
+  box.replaceChildren();
+  if (!state.focusedOrderId) return;
+  const targetId = state.focusedOrderId;
+  state.focusedOrderId = null;
+  if (signal?.aborted) return;
+  await openOrderDetail(targetId);
 }
 
 async function showOrders(snapshot, signal) {
@@ -1199,6 +1295,7 @@ async function showSupport(snapshot, signal) {
   const data = await api(query('/api/support', { status: snapshot.supportFilter, limit: 50, offset: snapshot.page * 50 }), { signal });
   if (!isSnapshotCurrent(snapshot)) return;
   const rows = array(data, 'tickets');
+  if ($('support-count')) $('support-count').textContent = `${number(rows.length)} تیکت`;
   table($('support-list'), ['تیکت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'مسئول رسیدگی', 'آخرین فعالیت', 'گفتگو'], rows.map(item => {
     const openBtn = button('باز کردن', () => openSupport(item.id, openBtn), 'button secondary small', `باز کردن تیکت ${item.id}`);
     return [
@@ -1264,7 +1361,7 @@ async function showSupportThread(id, offset = 0) {
 
   const list = $('support-thread');
   list.replaceChildren(...messages.slice().reverse().map(message => {
-    const card = el('article', null, 'support-message');
+    const card = el('article', null, 'support-message' + (message.sender === 'admin' ? ' support-message-admin' : ''));
     const meta = el('div', null, 'support-message-meta');
     meta.append(el('strong', message.sender === 'admin' ? 'پشتیبانی' : 'شرکت‌کننده'), el('small', date(message.created_at), 'muted'));
     card.append(meta);
@@ -1284,23 +1381,13 @@ async function showSupportThread(id, offset = 0) {
 function renderTicketsList() {
   const container = $('tickets-list');
   const data = state.ticketsData || [];
+  if ($('tickets-count')) $('tickets-count').textContent = `${number(data.length)} بلیت`;
   const hasFilters = Boolean($('tickets-event').value);
   const clearFilters = async () => {
     $('tickets-event').value = '';
     state.pages.tickets = 0;
     await load();
   };
-
-  if (!data.length) {
-    table(container, [], [], {
-      hasFilters,
-      onClearFilters: clearFilters,
-      emptyTitle: 'بليتی صادر نشده است',
-      emptyMessage: 'پس از تأیید پرداخت، بلیت‌ها اینجا نمایش داده می‌شوند',
-    });
-    pager(container, 'tickets', 0);
-    return;
-  }
 
   const buildTicketAction = (ticket) => {
     const token = ticket.token || ticket.checkin_token || ticket.qr_token;
@@ -1316,40 +1403,25 @@ function renderTicketsList() {
     return actions;
   };
 
-  if (desktopTableMQ.matches) {
-    table(container, ['بلیت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'زمان ورود', 'پذیرش'], data.map((ticket) => {
-      const code = ticketCode(ticket.checkin_code) || ticket.id;
-      const ticketStatus = ticket.checked_in_at || ticket.attended_at ? 'attended' : (ticket.status || 'issued');
-      return [
-        ltr(code),
-        person(ticket),
-        eventName(ticket),
-        badge(ticketStatus),
-        ticket.checked_in_at || ticket.attended_at ? date(ticket.checked_in_at || ticket.attended_at) : 'هنوز وارد نشده',
-        buildTicketAction(ticket),
-      ];
-    }), {
-      caption: 'فهرست بلیت‌ها',
-      cellClasses: ['', 'cell-wrap', 'cell-wrap', '', '', ''],
-    });
-  } else {
-    const list = el('div', null, 'orders-cards');
-    for (const ticket of data) {
-      const code = ticketCode(ticket.checkin_code) || ticket.id;
-      const ticketStatus = ticket.checked_in_at || ticket.attended_at ? 'attended' : (ticket.status || 'issued');
-      const entryTime = ticket.checked_in_at || ticket.attended_at ? date(ticket.checked_in_at || ticket.attended_at) : 'هنوز وارد نشده';
-      const card = el('article', null, 'ticket-card');
-      const head = el('div', null, 'order-card-head');
-      const titleBox = el('div', null, 'order-card-title');
-      titleBox.append(el('strong', person(ticket)), ltr(code));
-      head.append(titleBox, badge(ticketStatus));
-      const meta = el('div', null, 'order-card-meta');
-      meta.append(el('span', eventName(ticket)), el('span', `زمان ورود: ${entryTime}`));
-      card.append(head, meta, buildTicketAction(ticket));
-      list.append(card);
-    }
-    container.replaceChildren(list);
-  }
+  table(container, ['بلیت', 'شرکت‌کننده', 'رویداد', 'وضعیت', 'زمان ورود', 'پذیرش'], data.map((ticket) => {
+    const code = ticketCode(ticket.checkin_code) || ticket.id;
+    const ticketStatus = ticket.checked_in_at || ticket.attended_at ? 'attended' : (ticket.status || 'issued');
+    return [
+      ltr(code),
+      person(ticket),
+      eventName(ticket),
+      badge(ticketStatus),
+      ticket.checked_in_at || ticket.attended_at ? date(ticket.checked_in_at || ticket.attended_at) : 'هنوز وارد نشده',
+      buildTicketAction(ticket),
+    ];
+  }), {
+    caption: 'فهرست بلیت‌ها',
+    hasFilters,
+    onClearFilters: clearFilters,
+    emptyTitle: 'بليتی صادر نشده است',
+    emptyMessage: 'پس از تأیید پرداخت، بلیت‌ها اینجا نمایش داده می‌شوند',
+    cellClasses: ['', 'cell-wrap', 'cell-wrap', '', '', ''],
+  });
   pager(container, 'tickets', data.length);
 }
 
@@ -1377,6 +1449,7 @@ async function showUsers(snapshot, signal) {
   ]);
   if (!isSnapshotCurrent(snapshot)) return;
   const data = array(dataRes, 'users');
+  if ($('users-count')) $('users-count').textContent = `${number(data.length)} شرکت‌کننده`;
   const hasFilters = Boolean(snapshot.usersSearch || audienceKey);
   table($('users-list'), ['نام', 'شناسه تلگرام', 'نام کاربری', 'شماره تماس', 'رویدادهای مرتبط', 'ثبت‌نام'], data.map((user) => [
     person(user),
@@ -1762,12 +1835,37 @@ async function load({ preserveContent = false } = {}) {
   }
 }
 
-function setMobileNavOpen(open) {
+function restoreDesktopNav() {
   const sidebar = $('sidebar');
+  const nav = $('nav');
+  const footer = document.querySelector('.sidebar-footer');
+  if (nav && nav.parentElement !== sidebar) sidebar.append(nav);
+  if (footer && footer.parentElement !== sidebar) sidebar.append(footer);
+}
+
+function setMobileNavOpen(open, { returnFocus = true } = {}) {
+  const menu = $('mobile-menu');
+  const body = $('mobile-menu-body');
   const toggle = $('mobile-nav-toggle');
-  const isOpen = mobileNavMQ.matches ? Boolean(open) : false;
-  sidebar.classList.toggle('nav-open', isOpen);
-  toggle.setAttribute('aria-expanded', String(isOpen));
+  const shouldOpen = mobileNavMQ.matches ? Boolean(open) : false;
+
+  if (shouldOpen) {
+    mobileMenuReturnFocus = true;
+    const nav = $('nav');
+    const footer = document.querySelector('.sidebar-footer');
+    if (nav) body.append(nav);
+    if (footer) body.append(footer);
+    toggle.setAttribute('aria-expanded', 'true');
+    if (!menu.open) menu.showModal();
+    const activeLink = nav?.querySelector('.nav-button.active:not([hidden])');
+    (activeLink || $('mobile-menu-close'))?.focus();
+    return;
+  }
+
+  mobileMenuReturnFocus = returnFocus;
+  if (menu.open) menu.close();
+  else restoreDesktopNav();
+  toggle.setAttribute('aria-expanded', 'false');
 }
 
 async function navigate(view, { focusTitle = true } = {}) {
@@ -1778,7 +1876,7 @@ async function navigate(view, { focusTitle = true } = {}) {
   const changed = state.view !== view;
   stopCamera();
   state.view = view;
-  setMobileNavOpen(false);
+  setMobileNavOpen(false, { returnFocus: false });
   document.querySelectorAll('[data-panel]').forEach((panel) => {
     const match = panel.dataset.panel === view;
     panel.classList.remove('panel-enter');
@@ -1796,6 +1894,9 @@ async function navigate(view, { focusTitle = true } = {}) {
   });
   $('page-title').textContent = titles[view];
   $('mobile-nav-current').textContent = titles[view];
+  if ($('overview-review-cta')) {
+    $('overview-review-cta').hidden = view !== 'overview' || state.me?.role === 'checkin';
+  }
   if (focusTitle && changed) $('page-title').focus();
   await load();
 }
@@ -1804,9 +1905,9 @@ function showLogin(message) {
   state.loadAbort?.abort();
   stopCamera();
   clearFinanceSafe();
-  setMobileNavOpen(false);
-  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog']) {
-    if ($(id).open) $(id).close();
+  setMobileNavOpen(false, { returnFocus: false });
+  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog', 'order-detail-dialog', 'mobile-menu']) {
+    if ($(id)?.open) $(id).close();
   }
   $('skip-link').setAttribute('href', '#login');
   $('app').hidden = true;
@@ -1826,6 +1927,9 @@ async function session() {
       node.hidden = (state.me.role === 'checkin' && node.dataset.view !== 'checkin')
         || (node.dataset.view === 'admins' && state.me.role !== 'owner')
         || (node.dataset.view === 'finance' && !canFinance);
+    });
+    document.querySelectorAll('.nav-group[data-nav-group]').forEach((group) => {
+      group.hidden = ![...group.querySelectorAll('[data-view]')].some((btn) => !btn.hidden);
     });
     document.querySelectorAll('.finance-owner-only').forEach((node) => {
       node.hidden = !(state.me.role === 'owner' && canFinance);
@@ -1940,21 +2044,46 @@ async function startCamera() {
 
 // Navigation & shell listeners
 $('mobile-nav-toggle').addEventListener('click', () => {
-  const next = !$('sidebar').classList.contains('nav-open');
-  setMobileNavOpen(next);
+  setMobileNavOpen(!$('mobile-menu').open);
 });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && mobileNavMQ.matches && $('sidebar').classList.contains('nav-open')) {
-    setMobileNavOpen(false);
-    $('mobile-nav-toggle').focus();
-  }
+$('mobile-menu-close').addEventListener('click', () => setMobileNavOpen(false));
+$('mobile-menu').addEventListener('click', (event) => {
+  if (event.target === $('mobile-menu')) setMobileNavOpen(false);
+});
+$('mobile-menu').addEventListener('close', () => {
+  restoreDesktopNav();
+  $('mobile-nav-toggle').setAttribute('aria-expanded', 'false');
+  const shouldReturn = mobileMenuReturnFocus;
+  mobileMenuReturnFocus = true;
+  if (shouldReturn && mobileNavMQ.matches) $('mobile-nav-toggle').focus();
 });
 mobileNavMQ.addEventListener('change', () => {
-  if (!mobileNavMQ.matches) setMobileNavOpen(false);
+  if (!mobileNavMQ.matches) setMobileNavOpen(false, { returnFocus: false });
 });
-desktopTableMQ.addEventListener('change', () => {
+$('order-detail-dialog').addEventListener('click', (event) => {
+  if (event.target === $('order-detail-dialog')) $('order-detail-dialog').close();
+});
+$('order-detail-dialog').addEventListener('close', () => {
+  if (orderDetailOpener && document.contains(orderDetailOpener)) orderDetailOpener.focus();
+  orderDetailOpener = null;
+});
+$('orders-search')?.addEventListener('input', () => {
   if (state.view === 'orders' && state.ordersData) renderOrdersList();
-  else if (state.view === 'tickets' && state.ticketsData) renderTicketsList();
+});
+$('orders-clear')?.addEventListener('click', async () => {
+  if ($('orders-search')) $('orders-search').value = '';
+  const needLoad = $('order-status').value !== '' || $('orders-event').value !== '';
+  $('order-status').value = '';
+  $('orders-event').value = '';
+  state.pages.orders = 0;
+  if (needLoad) await load();
+  else renderOrdersList();
+});
+$('support-dialog').addEventListener('click', (event) => {
+  if (event.target === $('support-dialog')) $('support-dialog').close();
+});
+$('team-dialog').addEventListener('click', (event) => {
+  if (event.target === $('team-dialog')) $('team-dialog').close();
 });
 
 document.querySelectorAll('[data-view]').forEach((node) => node.addEventListener('click', () => navigate(node.dataset.view, { focusTitle: true })));

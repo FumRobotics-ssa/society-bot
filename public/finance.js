@@ -96,6 +96,10 @@ const fin = {
   reqId: 0,
   initialized: false,
   lastEntryTrigger: null,
+  lastOrderTrigger: null,
+  lastDetailTrigger: null,
+  lastOutcomeTrigger: null,
+  lastRenameTrigger: null,
   ctx: null,
 };
 
@@ -529,6 +533,7 @@ async function loadLedger(reqId) {
   if (reqId !== fin.reqId) return;
 
   cursorState.next = data.next_cursor;
+  const hasLedgerFilters = fin.ledgerKind !== 'all' || Boolean(fin.ledgerQ);
   table(
     $('fin-ledger-list'),
     ['تاریخ مالی', 'شرح / دسته', 'رویداد', 'حساب', 'نوع', 'ورود (تومان)', 'خروج (تومان)', 'وضعیت', 'جزئیات'],
@@ -543,8 +548,8 @@ async function loadLedger(reqId) {
 
       const accCell = row.to_account_name ? `${row.account_name} ← ${row.to_account_name}` : row.account_name;
       const detailBtn = button('جزئیات', async () => {
-        if (row.kind === 'order_cash') await openFinanceOrder(row.order_id);
-        else await openEntryDetail(row.row_id);
+        if (row.kind === 'order_cash') await openFinanceOrder(row.order_id, detailBtn);
+        else await openEntryDetail(row.row_id, detailBtn);
       });
       return [
         persianNumber(toLatinYmdFromEpoch(row.booked_at)),
@@ -552,12 +557,27 @@ async function loadLedger(reqId) {
         row.event_name || (row.event_id == null ? 'بدون رویداد' : `#${row.event_id}`),
         accCell,
         kindBadge(row),
-        BigInt(row.inflow_delta_toman) !== 0n ? formatBigInt(row.inflow_delta_toman) : '۰',
-        BigInt(row.outflow_delta_toman) !== 0n ? formatBigInt(row.outflow_delta_toman) : '۰',
+        el('span', BigInt(row.inflow_delta_toman) !== 0n ? formatBigInt(row.inflow_delta_toman) : '۰', 'numeric'),
+        el('span', BigInt(row.outflow_delta_toman) !== 0n ? formatBigInt(row.outflow_delta_toman) : '۰', 'numeric'),
         rowStatusBadge(row),
         detailBtn,
       ];
     }),
+    {
+      caption: 'گردش مالی ثبت‌شده',
+      hasFilters: hasLedgerFilters,
+      onClearFilters: () => {
+        fin.ledgerKind = 'all';
+        fin.ledgerQ = '';
+        $('fin-ledger-kind').value = 'all';
+        $('fin-ledger-q').value = '';
+        fin.cursors.ledger = { current: null, stack: [], next: null };
+        return loadActiveTab();
+      },
+      emptyTitle: 'گردشی در این بازه و فیلتر ثبت نشده',
+      emptyMessage: 'فیلتر نوع، جست‌وجو یا بازهٔ زمانی را تغییر دهید',
+      cellClasses: ['', 'cell-wrap', 'cell-wrap', '', '', '', '', '', ''],
+    },
   );
   renderCursorPager($('fin-ledger-pager'), 'ledger', () => loadActiveTab());
 }
@@ -576,9 +596,8 @@ function renderEventSection(containerId, pagerId, cursorKey, items, emptyTitle) 
     return;
   }
 
-  const desktopWrap = el('div', null, 'fin-event-desktop-table');
   table(
-    desktopWrap,
+    container,
     ['رویداد', 'تاریخ', 'وضعیت', 'سفارش قطعی', 'صندلی قطعی', 'بلیت', 'پذیرش', 'وجه بلیت', 'ورودی دستی', 'هزینه', 'استرداد', 'خالص', 'عملیات'],
     items.map(ev => {
       const actions = el('div', null, 'actions');
@@ -589,7 +608,8 @@ function renderEventSection(containerId, pagerId, cursorKey, items, emptyTitle) 
         await switchFinanceTab('ledger');
       }));
       if (ev.event_id != null) {
-        actions.append(button('ثبت نتیجه', () => openOutcomeDialog(ev)));
+        const outcomeBtn = button('ثبت نتیجه', () => openOutcomeDialog(ev, outcomeBtn));
+        actions.append(outcomeBtn);
       }
       const evTitle = el('div', ev.event_name);
       if (ev.event_id != null) {
@@ -607,51 +627,26 @@ function renderEventSection(containerId, pagerId, cursorKey, items, emptyTitle) 
         evTitle,
         dateText,
         el('span', statusText, 'badge' + (ev.display_status === 'cancelled' ? ' error' : ev.display_status === 'past_unrecorded' ? ' warn' : '')),
-        persianNumber(ev.approved_orders_count),
-        persianNumber(ev.approved_seats_count),
-        persianNumber(ev.issued_tickets_count),
+        el('span', persianNumber(ev.approved_orders_count), 'numeric'),
+        el('span', persianNumber(ev.approved_seats_count), 'numeric'),
+        el('span', persianNumber(ev.issued_tickets_count), 'numeric'),
         checkinCell,
-        formatBigInt(ev.ticket_cash_toman),
-        formatBigInt(ev.manual_income_toman),
-        formatBigInt(ev.expense_toman),
-        formatBigInt(ev.refund_toman),
-        formatBigInt(ev.net_toman),
+        el('span', formatBigInt(ev.ticket_cash_toman), 'numeric'),
+        el('span', formatBigInt(ev.manual_income_toman), 'numeric'),
+        el('span', formatBigInt(ev.expense_toman), 'numeric'),
+        el('span', formatBigInt(ev.refund_toman), 'numeric'),
+        el('span', formatBigInt(ev.net_toman), 'numeric'),
         actions,
       ];
     }),
+    {
+      caption: emptyTitle,
+      tableClass: 'fin-events-table',
+      wrapRegionLabel: emptyTitle,
+      wrapFocusable: true,
+      cellClasses: ['cell-wrap', '', '', '', '', '', '', '', '', '', '', '', ''],
+    },
   );
-
-  const mobileWrap = el('div', null, 'fin-event-mobile-cards');
-  for (const ev of items) {
-    const card = el('article', null, 'fin-mobile-card');
-    const statusText = ev.display_status ? (EVENT_STATUS_NAMES[ev.display_status] || ev.display_status) : 'عمومی';
-    const statusCls = 'badge' + (ev.display_status === 'cancelled' ? ' error' : ev.display_status === 'past_unrecorded' ? ' warn' : '');
-    card.append(el('strong', ev.event_name), el('span', statusText, statusCls));
-    const dl = el('dl', null, 'fin-mobile-card-meta');
-    const pairs = [
-      ['خالص دوره', formatToman(ev.net_toman)],
-      ['وجه بلیت', formatToman(ev.ticket_cash_toman)],
-      ['سفارش / صندلی قطعی', `${persianNumber(ev.approved_orders_count)} / ${persianNumber(ev.approved_seats_count)}`],
-      ['بلیت / پذیرش', ev.team_registration ? `${persianNumber(ev.issued_tickets_count)} · پذیرش بلیت تیم (${persianNumber(ev.checked_in_tickets_count)})` : `${persianNumber(ev.issued_tickets_count)} / ${persianNumber(ev.checked_in_tickets_count)}`],
-    ];
-    for (const [dt, dd] of pairs) {
-      const box = el('div');
-      box.append(el('dt', dt), el('dd', dd));
-      dl.append(box);
-    }
-    const acts = el('div', null, 'actions');
-    acts.append(button('گردش این رویداد', async () => {
-      fin.eventId = ev.event_id == null ? 'none' : String(ev.event_id);
-      $('fin-filter-event').value = fin.eventId;
-      resetCursors();
-      await switchFinanceTab('ledger');
-    }));
-    if (ev.event_id != null) acts.append(button('ثبت نتیجه', () => openOutcomeDialog(ev)));
-    card.append(dl, acts);
-    mobileWrap.append(card);
-  }
-
-  container.replaceChildren(desktopWrap, mobileWrap);
   renderCursorPager($(pagerId), cursorKey, () => loadActiveTab());
 }
 
@@ -696,19 +691,28 @@ async function loadFollowUp(reqId) {
       ['سفارش', 'رویداد', 'تعداد', 'مبلغ مورد انتظار', 'مهلت بررسی', 'اقدام'],
       (data.items || []).map(item => {
         const actions = el('div', null, 'actions');
+        const finBtn = button('جزئیات مالی', () => openFinanceOrder(item.order_id, finBtn));
         actions.append(
           button('بررسی سفارش', () => fin.ctx.openOrderInOrdersView(item.order_id), 'button small'),
-          button('جزئیات مالی', () => openFinanceOrder(item.order_id)),
+          finBtn,
         );
+        const orderBdi = el('bdi', item.order_id, 'mono');
+        orderBdi.dir = 'ltr';
         return [
-          el('span', item.order_id, 'mono'),
+          orderBdi,
           item.event_name,
           item.team_registration ? `تیم (${persianNumber(item.quantity)} نفر)` : persianNumber(item.quantity),
-          formatToman(item.expected_amount_toman),
+          el('span', formatToman(item.expected_amount_toman), 'numeric'),
           fin.ctx.date(item.expires_at),
           actions,
         ];
       }),
+      {
+        caption: 'رسیدهای در انتظار بررسی',
+        emptyTitle: 'موردی در این گروه وجود ندارد',
+        emptyMessage: 'همهٔ رسیدهای فعلی بررسی شده‌اند',
+        cellClasses: ['', 'cell-wrap', '', '', '', ''],
+      },
     );
   } else {
     table(
@@ -717,21 +721,30 @@ async function loadFollowUp(reqId) {
       (data.items || []).map(item => {
         const actions = el('div', null, 'actions');
         const label = fin.bucket === 'unassigned' ? 'تطبیق و تعیین حساب' : 'جزئیات مالی';
-        actions.append(button(label, () => openFinanceOrder(item.order_id), 'button small'));
+        const finBtn = button(label, () => openFinanceOrder(item.order_id, finBtn), 'button small');
+        actions.append(finBtn);
         if (item.order_status === 'expired' || item.order_status === 'pending') {
           actions.append(button('بررسی سفارش', () => fin.ctx.openOrderInOrdersView(item.order_id)));
         }
+        const orderBdi = el('bdi', item.order_id, 'mono');
+        orderBdi.dir = 'ltr';
         return [
-          el('span', item.order_id, 'mono'),
+          orderBdi,
           item.event_name,
           persianNumber(item.local_date),
           item.account_name,
-          formatToman(item.expected_amount_toman),
-          formatToman(item.amount_toman),
+          el('span', formatToman(item.expected_amount_toman), 'numeric'),
+          el('span', formatToman(item.amount_toman), 'numeric'),
           item.reference || '—',
           actions,
         ];
       }),
+      {
+        caption: 'موارد نیازمند پیگیری مالی',
+        emptyTitle: 'موردی در این گروه وجود ندارد',
+        emptyMessage: 'در بازه و فیلتر فعلی مورد نیازمند پیگیری ثبت نشده است',
+        cellClasses: ['', 'cell-wrap', '', '', '', '', '', ''],
+      },
     );
   }
   renderCursorPager($('fin-follow-up-pager'), 'followUp', () => loadActiveTab());
@@ -765,17 +778,8 @@ async function loadAccounts(reqId) {
       }));
 
       if (isOwner && !acc.is_system) {
-        actions.append(button('تغییر نام', async () => {
-          const nextName = prompt('برچسب جدید حساب را وارد کنید:', acc.name);
-          if (nextName == null || !nextName.trim() || nextName.trim() === acc.name) return;
-          await api(`/api/finance/accounts/${acc.id}`, {
-            method: 'PATCH',
-            body: { name: nextName.trim(), active: acc.active, expected_name: acc.name, expected_active: acc.active },
-          });
-          toast('نام حساب به‌روز شد');
-          await refreshSelectors($('fin-event-search').value.trim());
-          await loadActiveTab();
-        }));
+        const renameBtn = button('تغییر نام', () => openAccountRenameDialog(acc, renameBtn));
+        actions.append(renameBtn);
         actions.append(button(acc.active ? 'غیرفعال کردن' : 'فعال کردن', async () => {
           await api(`/api/finance/accounts/${acc.id}`, {
             method: 'PATCH',
@@ -883,7 +887,8 @@ function openEntryDialog(triggerButton) {
   $('fin-entry-kind').focus();
 }
 
-function openOutcomeDialog(ev) {
+function openOutcomeDialog(ev, triggerButton = null) {
+  fin.lastOutcomeTrigger = triggerButton || document.activeElement;
   $('fin-outcome-event-id').value = String(ev.event_id);
   $('fin-outcome-rev').value = String(ev.outcome_revision || 0);
   $('fin-outcome-event-name').textContent = `${ev.event_name} (نسخه فعلی: ${persianNumber(ev.outcome_revision || 0)})`;
@@ -891,11 +896,23 @@ function openOutcomeDialog(ev) {
   $('fin-outcome-note').value = ev.outcome_note || '';
   $('fin-outcome-error').hidden = true;
   $('fin-outcome-dialog').showModal();
+  $('fin-outcome-value').focus();
+}
+
+function openAccountRenameDialog(acc, triggerButton = null) {
+  fin.lastRenameTrigger = triggerButton || document.activeElement;
+  $('fin-rename-acc-id').value = String(acc.id);
+  $('fin-rename-expected-name').value = acc.name;
+  $('fin-rename-expected-active').value = acc.active ? '1' : '0';
+  $('fin-rename-acc-name').value = acc.name;
+  $('fin-rename-error').hidden = true;
+  $('fin-account-rename-dialog').showModal();
+  $('fin-rename-acc-name').focus();
 }
 
 function buildOrderCashForm(detail, mode) {
   const { el, api, toast } = fin.ctx;
-  const form = el('form', null, 'fin-section-box');
+  const form = el('form', null, 'fin-section-box fin-mutation-box');
   const isVerify = mode === 'verify_without_ticket';
   form.append(el('h3', isVerify ? 'ثبت واریز بدون صدور بلیت' : 'تطبیق با سند حساب / اصلاح وجه'));
 
@@ -1039,7 +1056,7 @@ function buildOrderCashForm(detail, mode) {
 
 function buildRefundForm(detail) {
   const { el, api, toast } = fin.ctx;
-  const form = el('form', null, 'fin-section-box');
+  const form = el('form', null, 'fin-section-box fin-mutation-box');
   form.dataset.requestId = crypto.randomUUID();
   form.append(
     el('h3', 'ثبت بازپرداخت دستی'),
@@ -1141,8 +1158,11 @@ function buildRefundForm(detail) {
   return form;
 }
 
-export async function openFinanceOrder(orderId) {
+export async function openFinanceOrder(orderId, triggerButton = null) {
   const { api, el, link, button } = fin.ctx;
+  const dlg = $('fin-order-dialog');
+  if (triggerButton) fin.lastOrderTrigger = triggerButton;
+  else if (!dlg.open) fin.lastOrderTrigger = document.activeElement;
   if (!fin.accounts.length) await refreshSelectors();
   const detail = await api(`/api/finance/orders/${encodeURIComponent(orderId)}`);
   const body = $('fin-order-body');
@@ -1164,7 +1184,15 @@ export async function openFinanceOrder(orderId) {
   ];
   for (const [k, v] of items) {
     const box = el('div');
-    box.append(el('dt', k), el('dd', v));
+    const dd = el('dd');
+    if (k === 'شناسه سفارش' || k === 'مرجع سند') {
+      const b = el('bdi', v, v === '—' ? '' : 'mono');
+      if (v !== '—') b.dir = 'ltr';
+      dd.append(b);
+    } else {
+      dd.textContent = v;
+    }
+    box.append(el('dt', k), dd);
     meta.append(box);
   }
 
@@ -1221,8 +1249,11 @@ export async function openFinanceOrder(orderId) {
   $('fin-order-dialog').showModal();
 }
 
-async function openEntryDetail(entryId) {
+async function openEntryDetail(entryId, triggerButton = null) {
   const { api, el, button, toast } = fin.ctx;
+  const dlg = $('fin-detail-dialog');
+  if (triggerButton) fin.lastDetailTrigger = triggerButton;
+  else if (!dlg.open) fin.lastDetailTrigger = document.activeElement;
   const data = await api(`/api/finance/entries/${encodeURIComponent(entryId)}`);
   const entry = data.entry;
   const body = $('fin-detail-body');
@@ -1242,7 +1273,15 @@ async function openEntryDetail(entryId) {
   ];
   for (const [k, v] of pairs) {
     const box = el('div');
-    box.append(el('dt', k), el('dd', v));
+    const dd = el('dd');
+    if (k === 'شناسه ردیف' || k === 'سفارش مرتبط' || k === 'مرجع') {
+      const b = el('bdi', v, v === '—' ? '' : 'mono');
+      if (v !== '—') b.dir = 'ltr';
+      dd.append(b);
+    } else {
+      dd.textContent = v;
+    }
+    box.append(el('dt', k), dd);
     meta.append(box);
   }
 
@@ -1266,7 +1305,7 @@ async function openEntryDetail(entryId) {
   if (navActions.childElementCount) children.push(navActions);
 
   if (entry.can_reverse) {
-    const revForm = el('form', null, 'fin-section-box');
+    const revForm = el('form', null, 'fin-section-box fin-mutation-box');
     revForm.dataset.requestId = crypto.randomUUID();
     revForm.append(el('h3', 'ثبت برگشت ثبت (Reversal)'));
     const reasonInput = el('textarea');
@@ -1320,7 +1359,7 @@ export function clearFinance() {
   fin.accounts = [];
   fin.catalogEvents = [];
   resetCursors();
-  for (const id of ['fin-entry-dialog', 'fin-order-dialog', 'fin-detail-dialog', 'fin-outcome-dialog']) {
+  for (const id of ['fin-entry-dialog', 'fin-order-dialog', 'fin-detail-dialog', 'fin-outcome-dialog', 'fin-account-rename-dialog']) {
     const dlg = $(id);
     if (dlg?.open) dlg.close();
   }
@@ -1416,6 +1455,19 @@ export function initFinance(ctx) {
     loadActiveTab();
   });
 
+  $('fin-reset-filters')?.addEventListener('click', async () => {
+    $('fin-range-preset').value = 'current_month';
+    applyPresetRange('current_month');
+    $('fin-event-search').value = '';
+    fin.eventId = 'all';
+    fin.accountId = 'all';
+    $('fin-filter-event').value = 'all';
+    $('fin-filter-account').value = 'all';
+    resetCursors();
+    await refreshSelectors('');
+    await loadActiveTab();
+  });
+
   $('fin-retry-load').addEventListener('click', () => loadActiveTab());
 
   $('fin-ledger-kind').addEventListener('change', event => {
@@ -1440,12 +1492,24 @@ export function initFinance(ctx) {
 
   $('fin-new-entry').addEventListener('click', event => openEntryDialog(event.currentTarget));
   $('fin-entry-kind').addEventListener('change', updateEntryFormFields);
-  $('fin-entry-dialog').addEventListener('close', () => {
-    if (fin.lastEntryTrigger && document.contains(fin.lastEntryTrigger)) {
-      fin.lastEntryTrigger.focus();
-      fin.lastEntryTrigger = null;
-    }
-  });
+
+  const bindDialogReturnFocus = (dialogId, triggerKey) => {
+    const dlg = $(dialogId);
+    if (!dlg) return;
+    dlg.addEventListener('click', event => {
+      if (event.target === dlg) dlg.close();
+    });
+    dlg.addEventListener('close', () => {
+      const trig = fin[triggerKey];
+      fin[triggerKey] = null;
+      if (trig && document.contains(trig)) trig.focus();
+    });
+  };
+  bindDialogReturnFocus('fin-entry-dialog', 'lastEntryTrigger');
+  bindDialogReturnFocus('fin-order-dialog', 'lastOrderTrigger');
+  bindDialogReturnFocus('fin-detail-dialog', 'lastDetailTrigger');
+  bindDialogReturnFocus('fin-outcome-dialog', 'lastOutcomeTrigger');
+  bindDialogReturnFocus('fin-account-rename-dialog', 'lastRenameTrigger');
 
   $('fin-entry-form').addEventListener('submit', event => {
     event.preventDefault();
@@ -1529,6 +1593,43 @@ export function initFinance(ctx) {
       form.reset();
       ctx.toast('حساب جدید ایجاد شد');
       announce('حساب جدید ایجاد شد');
+      await refreshSelectors($('fin-event-search').value.trim());
+      await loadActiveTab();
+    });
+  });
+
+  $('fin-account-rename-form')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const errBox = $('fin-rename-error');
+    errBox.hidden = true;
+    const accId = $('fin-rename-acc-id').value;
+    const expectedName = $('fin-rename-expected-name').value;
+    const expectedActive = $('fin-rename-expected-active').value === '1';
+    const nextName = $('fin-rename-acc-name').value.trim();
+    if (!nextName) {
+      errBox.textContent = 'برچسب حساب را وارد کنید.';
+      errBox.hidden = false;
+      $('fin-rename-acc-name').focus();
+      return;
+    }
+    if (nextName === expectedName) {
+      $('fin-account-rename-dialog').close();
+      return;
+    }
+    ctx.action(event.submitter, async () => {
+      try {
+        await ctx.api(`/api/finance/accounts/${encodeURIComponent(accId)}`, {
+          method: 'PATCH',
+          body: { name: nextName, active: expectedActive, expected_name: expectedName, expected_active: expectedActive },
+        });
+      } catch (error) {
+        errBox.textContent = error.message;
+        errBox.hidden = false;
+        throw error;
+      }
+      $('fin-account-rename-dialog').close();
+      ctx.toast('نام حساب به‌روز شد');
+      announce('نام حساب به‌روز شد');
       await refreshSelectors($('fin-event-search').value.trim());
       await loadActiveTab();
     });

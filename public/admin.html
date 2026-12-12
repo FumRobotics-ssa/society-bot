@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <title>انجمن علمی رباتیک دانشگاه فردوسی مشهد · مدیریت رویدادها</title>
+  <title>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
@@ -21,47 +21,72 @@
   <a id="skip-link" class="skip" href="#login">رفتن به محتوا</a>
   <section id="login" class="login-shell" aria-labelledby="login-title" tabindex="-1">
     <div class="login-card">
-      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی مشهد" width="96" height="96">
-      <span class="eyebrow">انجمن رباتیک / میز مدیریت</span>
+      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن علمی رباتیک دانشگاه فردوسی" width="96" height="96">
+      <span class="eyebrow">پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span>
       <h1 id="login-title">ورود به پنل مدیریت</h1>
-      <p class="muted">در گفت‌وگوی خصوصی با ربات، فرمان <code dir="ltr">/admin</code> را بفرستید و لینک یک‌بارمصرف را باز کنید.</p>
-      <p id="login-message" role="status">در حال بررسی ورود شما</p>
-      <button id="retry-session" class="button secondary" type="button">بررسی دوبارهٔ ورود</button>
-      <small>ورود فقط برای مدیران ثبت‌شده در ربات امکان‌پذیر است</small>
+      <p class="muted">در گفت‌وگوی خصوصی با ربات، فرمان <bdi dir="ltr"><code>/admin</code></bdi> را بفرستید و لینک یک‌بارمصرف ورود را باز کنید.</p>
+      <p id="login-message" class="login-status" role="status">در حال بررسی ورود شما</p>
+      <button id="retry-session" class="button" type="button">بررسی دوبارهٔ ورود</button>
+      <small>ورود فقط با لینک یک‌بارمصرف تلگرام برای مدیران ثبت‌شده در ربات امکان‌پذیر است؛ لینک پس از استفاده یا انقضا معتبر نیست.</small>
     </div>
-    <div class="login-art" aria-hidden="true"><div class="ticket-art">انجمن رباتیک<span>دانشگاه فردوسی مشهد</span><i>مدیریت رویدادها و بلیت‌ها</i></div></div>
+    <div class="login-art" aria-hidden="true"><div class="ticket-art">انجمن علمی رباتیک<span>دانشگاه فردوسی</span><i>پنل مدیریت رویدادها، پرداخت و بلیت‌ها</i></div></div>
   </section>
   <div id="app" class="app" hidden>
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-top">
-        <a href="/admin" class="brand" aria-label="انجمن علمی رباتیک دانشگاه فردوسی مشهد صفحه مدیریت">
-          <picture class="sidebar-logo-wrap"><source media="(max-width: 900px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="64" height="64"></picture>
+        <a href="/admin" class="brand" aria-label="پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی">
+          <picture class="sidebar-logo-wrap"><source media="(max-width: 900px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="56" height="56"></picture>
           <span class="brand-copy">
-            <span class="brand-title">انجمن رباتیک</span>
-            <span class="brand-sub">دانشگاه فردوسی مشهد</span>
+            <span class="brand-title">انجمن علمی رباتیک</span>
+            <span class="brand-sub">دانشگاه فردوسی</span>
             <span id="mobile-nav-current" class="mobile-nav-current">نمای کلی</span>
           </span>
         </a>
-        <button id="mobile-nav-toggle" class="button secondary small mobile-nav-toggle" type="button" aria-controls="nav" aria-expanded="false">بخش‌های پنل</button>
+        <button id="mobile-nav-toggle" class="button secondary small mobile-nav-toggle" type="button" aria-controls="mobile-menu" aria-expanded="false">بخش‌های پنل</button>
       </div>
       <nav aria-label="بخش‌های مدیریت" id="nav">
-        <button data-view="overview" class="nav-button" type="button"><i class="fa fa-tachometer" aria-hidden="true"></i><span>نمای کلی</span></button>
-        <button data-view="events" class="nav-button" type="button"><i class="fa fa-calendar" aria-hidden="true"></i><span>رویدادها</span></button>
-        <button data-view="places" class="nav-button" type="button"><i class="fa fa-map-marker" aria-hidden="true"></i><span>مکان‌ها</span></button>
-        <button data-view="orders" class="nav-button" type="button"><i class="fa fa-credit-card" aria-hidden="true"></i><span>بررسی پرداخت‌ها</span></button>
-        <button data-view="finance" class="nav-button finance-only" type="button" hidden><i class="fa fa-bar-chart" aria-hidden="true"></i><span>امور مالی</span></button>
-        <button data-view="support" class="nav-button" type="button"><i class="fa fa-comments" aria-hidden="true"></i><span>تیکت‌های پشتیبانی</span></button>
-        <button data-view="tickets" class="nav-button" type="button"><i class="fa fa-ticket" aria-hidden="true"></i><span>بلیت‌ها</span></button>
-        <button data-view="checkin" class="nav-button" type="button"><i class="fa fa-check-circle" aria-hidden="true"></i><span>ثبت ورود</span></button>
-        <button data-view="users" class="nav-button" type="button"><i class="fa fa-users" aria-hidden="true"></i><span>شرکت‌کنندگان</span></button>
-        <button data-view="broadcast" class="nav-button" type="button"><i class="fa fa-bullhorn" aria-hidden="true"></i><span>پیام‌رسانی</span></button>
-        <button data-view="admins" class="nav-button owner-only" type="button"><i class="fa fa-user-secret" aria-hidden="true"></i><span>مدیران</span></button>
-        <button data-view="settings" class="nav-button" type="button"><i class="fa fa-database" aria-hidden="true"></i><span>داده‌ها و پشتیبان</span></button>
+        <div class="nav-group" data-nav-group="event-mgmt">
+          <span class="nav-group-label">مدیریت رویداد</span>
+          <button data-view="events" class="nav-button" type="button"><i class="fa fa-calendar" aria-hidden="true"></i><span>رویدادها</span></button>
+          <button data-view="places" class="nav-button" type="button"><i class="fa fa-map-marker" aria-hidden="true"></i><span>مکان‌ها</span></button>
+        </div>
+        <div class="nav-group" data-nav-group="operations">
+          <span class="nav-group-label">عملیات</span>
+          <button data-view="overview" class="nav-button" type="button"><i class="fa fa-tachometer" aria-hidden="true"></i><span>نمای کلی</span></button>
+          <button data-view="orders" class="nav-button" type="button"><i class="fa fa-credit-card" aria-hidden="true"></i><span>بررسی پرداخت‌ها</span></button>
+          <button data-view="finance" class="nav-button finance-only" type="button" hidden><i class="fa fa-bar-chart" aria-hidden="true"></i><span>امور مالی</span></button>
+          <button data-view="support" class="nav-button" type="button"><i class="fa fa-comments" aria-hidden="true"></i><span>تیکت‌های پشتیبانی</span></button>
+          <button data-view="tickets" class="nav-button" type="button"><i class="fa fa-ticket" aria-hidden="true"></i><span>بلیت‌ها</span></button>
+          <button data-view="checkin" class="nav-button" type="button"><i class="fa fa-check-circle" aria-hidden="true"></i><span>ثبت ورود</span></button>
+          <button data-view="users" class="nav-button" type="button"><i class="fa fa-users" aria-hidden="true"></i><span>شرکت‌کنندگان</span></button>
+          <button data-view="broadcast" class="nav-button" type="button"><i class="fa fa-bullhorn" aria-hidden="true"></i><span>پیام‌رسانی</span></button>
+        </div>
+        <div class="nav-group" data-nav-group="settings">
+          <span class="nav-group-label">تنظیمات</span>
+          <button data-view="admins" class="nav-button owner-only" type="button"><i class="fa fa-user-secret" aria-hidden="true"></i><span>مدیران</span></button>
+          <button data-view="settings" class="nav-button" type="button"><i class="fa fa-database" aria-hidden="true"></i><span>داده‌ها و پشتیبان</span></button>
+        </div>
       </nav>
       <div class="sidebar-footer"><span id="identity"></span><button id="logout" class="text-button" type="button">خروج از حساب</button></div>
     </aside>
+    <dialog id="mobile-menu" class="menu" aria-labelledby="mobile-menu-title">
+      <div class="dialog-header">
+        <h2 id="mobile-menu-title">بخش‌های پنل</h2>
+        <button id="mobile-menu-close" class="button secondary small" type="button">بستن</button>
+      </div>
+      <div id="mobile-menu-body" class="menu-body"></div>
+    </dialog>
     <main id="content" tabindex="-1">
-      <header class="page-header"><div><p class="eyebrow">میز مدیریت انجمن رباتیک</p><h1 id="page-title" tabindex="-1">نمای کلی</h1></div><button id="refresh" class="button secondary" type="button">به‌روزرسانی</button></header>
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</p>
+          <h1 id="page-title" tabindex="-1">نمای کلی</h1>
+        </div>
+        <div class="page-header-actions">
+          <button id="overview-review-cta" class="button" type="button" data-go="orders" hidden>بررسی پرداخت‌ها</button>
+          <button id="refresh" class="button secondary" type="button">به‌روزرسانی</button>
+        </div>
+      </header>
       <div id="page-error" class="notice error page-error-row" role="alert" hidden><span id="page-error-text"></span><button id="page-error-retry" class="button secondary small" type="button">تلاش دوباره</button></div>
       <div id="loading" class="loading" role="status" hidden>در حال دریافت اطلاعات…</div>
 
@@ -247,18 +272,42 @@
       </section>
 
       <section id="view-orders" data-panel="orders" hidden>
-        <div class="toolbar orders-toolbar"><label>وضعیت<select id="order-status"><option value="pending">در انتظار بررسی</option><option value="approved">تأییدشده</option><option value="rejected">ردشده</option><option value="reserved">رزروشده</option><option value="expired">منقضی‌شده</option><option value="">همه وضعیت‌ها</option></select></label><label>رویداد<select id="orders-event" class="event-filter"></select></label></div>
-        <p class="muted orders-reminder">قبل از تأیید، رسید و مبلغ واریز را با حساب مقصد تطبیق دهید</p>
+        <div class="panel filter-panel">
+          <div class="filter-panel-head">
+            <div>
+              <h2>صف بررسی پرداخت‌ها</h2>
+              <p class="orders-reminder">قبل از تأیید، رسید و مبلغ واریز را با حساب مقصد تطبیق دهید</p>
+            </div>
+            <p id="orders-count" class="result-count" role="status"></p>
+          </div>
+          <div class="orders-filters">
+            <label for="orders-search">جست‌وجو در این صفحه
+              <input id="orders-search" type="search" maxlength="100" autocomplete="off" placeholder="شماره سفارش، نام شرکت‌کننده یا رویداد">
+            </label>
+            <label for="order-status">وضعیت
+              <select id="order-status"><option value="pending">در انتظار بررسی</option><option value="approved">تأییدشده</option><option value="rejected">ردشده</option><option value="reserved">رزروشده</option><option value="expired">منقضی‌شده</option><option value="">همه وضعیت‌ها</option></select>
+            </label>
+            <label for="orders-event">رویداد
+              <select id="orders-event" class="event-filter"></select>
+            </label>
+            <button id="orders-clear" class="button secondary" type="button">پاک کردن فیلترها</button>
+          </div>
+        </div>
         <div id="orders-focused" class="panel form-panel" hidden></div>
         <div id="orders-list"></div>
       </section>
 
+      <dialog id="order-detail-dialog" class="detail" aria-labelledby="order-detail-title">
+        <div class="dialog-header">
+          <h2 id="order-detail-title">جزئیات سفارش</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <div id="order-detail-body" class="detail-body"></div>
+      </dialog>
+
       <section id="view-finance" data-panel="finance" hidden>
         <div class="toolbar fin-header">
-          <div>
-            <h2 class="fin-heading">امور مالی</h2>
-            <p>گزارش گردش نقدی ثبت‌شده، تطبیق پرداخت بلیت‌ها و عملیات مالی دستی (مبالغ به تومان)</p>
-          </div>
+          <p class="fin-subtitle">گزارش گردش نقدی ثبت‌شده، تطبیق پرداخت بلیت‌ها و عملیات مالی دستی (مبالغ به تومان)</p>
           <button id="fin-new-entry" class="button" type="button">ثبت تراکنش +</button>
         </div>
 
@@ -295,16 +344,15 @@
                 <button id="fin-to-open" class="button secondary small" type="button">تقویم</button>
               </div>
             </div>
-            <div class="fin-event-filter-wrap">
-              <label for="fin-event-search">جست‌وجوی رویداد</label>
+            <label for="fin-event-search">جست‌وجوی رویداد
               <input id="fin-event-search" type="search" maxlength="100" placeholder="نام یا شناسه رویداد...">
-              <label for="fin-filter-event">رویداد
-                <select id="fin-filter-event">
-                  <option value="all">همه رویدادها</option>
-                  <option value="none">بدون رویداد</option>
-                </select>
-              </label>
-            </div>
+            </label>
+            <label for="fin-filter-event">رویداد
+              <select id="fin-filter-event">
+                <option value="all">همه رویدادها</option>
+                <option value="none">بدون رویداد</option>
+              </select>
+            </label>
             <label>حساب
               <select id="fin-filter-account">
                 <option value="all">همه حساب‌ها</option>
@@ -312,7 +360,10 @@
             </label>
           </div>
           <div class="fin-filter-actions">
-            <button id="fin-apply-filters" class="button secondary small" type="button">اعمال فیلتر</button>
+            <div class="fin-filter-buttons">
+              <button id="fin-apply-filters" class="button secondary small" type="button">اعمال فیلتر</button>
+              <button id="fin-reset-filters" class="button secondary small" type="button">بازنشانی فیلترها</button>
+            </div>
             <span id="fin-range-label" class="muted" role="status"></span>
           </div>
         </div>
@@ -474,20 +525,37 @@
         </form>
       </dialog>
 
-      <dialog id="fin-order-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-order-title">
-        <div class="section-heading">
+      <dialog id="fin-order-dialog" class="detail finance-detail-dialog" aria-labelledby="fin-order-title">
+        <div class="dialog-header">
           <h2 id="fin-order-title">جزئیات مالی سفارش</h2>
           <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
         </div>
-        <div id="fin-order-body"></div>
+        <div id="fin-order-body" class="detail-body"></div>
       </dialog>
 
-      <dialog id="fin-detail-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-detail-title">
-        <div class="section-heading">
+      <dialog id="fin-detail-dialog" class="detail finance-detail-dialog" aria-labelledby="fin-detail-title">
+        <div class="dialog-header">
           <h2 id="fin-detail-title">جزئیات ردیف مالی</h2>
           <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
         </div>
-        <div id="fin-detail-body"></div>
+        <div id="fin-detail-body" class="detail-body"></div>
+      </dialog>
+
+      <dialog id="fin-account-rename-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-account-rename-title">
+        <div class="section-heading">
+          <h2 id="fin-account-rename-title">تغییر برچسب حساب</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <form id="fin-account-rename-form">
+          <input type="hidden" id="fin-rename-acc-id">
+          <input type="hidden" id="fin-rename-expected-name">
+          <input type="hidden" id="fin-rename-expected-active">
+          <label>برچسب جدید حساب
+            <input id="fin-rename-acc-name" maxlength="60" required placeholder="مثلاً: صندوق انجمن">
+          </label>
+          <p id="fin-rename-error" class="notice error" role="alert" hidden></p>
+          <div class="form-actions"><button class="button" type="submit">ذخیره نام</button></div>
+        </form>
       </dialog>
 
       <dialog id="fin-outcome-dialog" class="support-dialog finance-dialog" aria-labelledby="fin-outcome-title">
@@ -526,16 +594,25 @@
       </dialog>
 
       <section id="view-support" data-panel="support" hidden>
-        <div class="toolbar"><label>وضعیت تیکت<select id="support-filter"><option value="">همهٔ تیکت‌ها</option><option value="new">جدید</option><option value="in_review">در حال بررسی</option><option value="waiting_user">منتظر پاسخ کاربر</option><option value="closed">بسته</option></select></label></div>
+        <div class="panel filter-panel">
+          <div class="filter-panel-head">
+            <div>
+              <h2>صف تیکت‌های پشتیبانی</h2>
+              <p>برای خواندن مکالمه، بر عهده گرفتن مسئولیت و ارسال پاسخ، تیکت را باز کنید</p>
+            </div>
+            <p id="support-count" class="result-count" role="status"></p>
+          </div>
+          <div class="toolbar"><label>وضعیت تیکت<select id="support-filter"><option value="">همهٔ تیکت‌ها</option><option value="new">جدید</option><option value="in_review">در حال بررسی</option><option value="waiting_user">منتظر پاسخ کاربر</option><option value="closed">بسته</option></select></label></div>
+        </div>
         <div id="support-list"></div>
       </section>
 
-      <dialog id="support-dialog" class="support-dialog" aria-labelledby="support-title">
+      <dialog id="support-dialog" class="detail support-detail-dialog" aria-labelledby="support-title">
+        <div class="dialog-header">
+          <div class="actions"><h2 id="support-title">تیکت پشتیبانی</h2><span id="support-status-badge" class="badge muted" hidden></span></div>
+          <form method="dialog"><button id="support-close-btn" class="button secondary small" type="submit">بازگشت به فهرست</button></form>
+        </div>
         <div class="support-dialog-head">
-          <div class="section-heading">
-            <div class="actions"><h2 id="support-title">تیکت پشتیبانی</h2><span id="support-status-badge" class="badge muted" hidden></span></div>
-            <form method="dialog"><button class="button secondary small" type="submit">بستن پنجره</button></form>
-          </div>
           <div id="support-summary"></div>
           <div id="support-actions" class="actions"></div>
         </div>
@@ -548,8 +625,16 @@
       </dialog>
 
       <section id="view-tickets" data-panel="tickets" hidden>
-        <div class="toolbar"><label>رویداد<select id="tickets-event" class="event-filter"></select></label><div class="actions"><a id="export-tickets" class="button secondary" href="/api/export/tickets">خروجی CSV بلیت‌ها</a><a id="export-confirmed-tickets" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a><a id="print-tickets" class="button secondary" href="/api/print" target="_blank" rel="noopener noreferrer">چاپ بلیت‌ها</a></div></div>
-        <p class="muted tickets-print-hint">چاپ بلیت‌ها فقط با انتخاب یک رویداد فعال است.</p>
+        <div class="panel filter-panel">
+          <div class="filter-panel-head">
+            <div>
+              <h2>فهرست بلیت‌های صادرشده</h2>
+              <p class="tickets-print-hint">چاپ بلیت‌ها فقط با انتخاب یک رویداد فعال است.</p>
+            </div>
+            <p id="tickets-count" class="result-count" role="status"></p>
+          </div>
+          <div class="toolbar"><label>رویداد<select id="tickets-event" class="event-filter"></select></label><div class="actions"><a id="export-tickets" class="button secondary" href="/api/export/tickets">خروجی CSV بلیت‌ها</a><a id="export-confirmed-tickets" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a><a id="print-tickets" class="button secondary" href="/api/print" target="_blank" rel="noopener noreferrer">چاپ بلیت‌ها</a></div></div>
+        </div>
         <div id="tickets-list"></div>
       </section>
 
@@ -581,7 +666,16 @@
       </section>
 
       <section id="view-users" data-panel="users" hidden>
-        <div class="toolbar participants-toolbar"><label>جستجوی شرکت‌کننده<input id="users-search" type="search" maxlength="100" autocomplete="off" placeholder="نام، شناسه، تلفن، دانشکده یا رشته"></label><label>دسته‌بندی بر اساس رویداد<select id="users-event" class="audience-event-filter" data-all-label="همه شرکت‌کنندگان"></select></label><div class="actions"><a class="button secondary" href="/api/export/users">CSV همهٔ کاربران</a><a id="export-confirmed-users" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a></div></div>
+        <div class="panel filter-panel">
+          <div class="filter-panel-head">
+            <div>
+              <h2>شرکت‌کنندگان</h2>
+              <p>جست‌وجو بر اساس نام، شناسهٔ تلگرام، تلفن یا فیلتر رویداد و دریافت خروجی</p>
+            </div>
+            <p id="users-count" class="result-count" role="status"></p>
+          </div>
+          <div class="toolbar participants-toolbar"><label>جستجوی شرکت‌کننده<input id="users-search" type="search" maxlength="100" autocomplete="off" placeholder="نام، شناسه، تلفن، دانشکده یا رشته"></label><label>دسته‌بندی بر اساس رویداد<select id="users-event" class="audience-event-filter" data-all-label="همه شرکت‌کنندگان"></select></label><div class="actions"><a class="button secondary" href="/api/export/users">CSV همهٔ کاربران</a><a id="export-confirmed-users" class="button secondary" href="/api/export/confirmed-participants">CSV ثبت‌نام قطعی</a></div></div>
+        </div>
         <div id="users-list"></div>
       </section>
 
@@ -641,17 +735,24 @@
         <div id="broadcast-history"></div>
       </section>
 
-      <section id="view-admins" data-panel="admins" hidden><form id="admin-form" class="panel form-panel"><h2>افزودن مدیر</h2><div class="form-grid"><label>شناسه عددی تلگرام<input name="user_id" inputmode="numeric" pattern="[0-9]+" required></label><label>سطح دسترسی<select name="role"><option value="admin">مدیر رویدادها</option><option value="checkin">فقط ثبت ورود</option></select></label></div><p class="muted">کاربر باید قبلا ربات را در گفتگوی خصوصی شروع کرده باشد</p><button class="button" type="submit">ثبت دسترسی</button></form><div id="admins-list"></div></section>
+      <section id="view-admins" data-panel="admins" hidden>
+        <div class="panel role-note-box">
+          <span class="eyebrow">فقط نقش مالک</span>
+          <p class="muted">اعطا و لغو دسترسی مدیران فقط در اختیار مالک سیستم است. تغییر سطح دسترسی، نشست‌های فعال آن کاربر را فوراً باطل می‌کند.</p>
+        </div>
+        <form id="admin-form" class="panel form-panel"><h2>افزودن مدیر</h2><div class="form-grid"><label>شناسه عددی تلگرام<input name="user_id" inputmode="numeric" pattern="[0-9]+" required></label><label>سطح دسترسی<select name="role"><option value="admin">مدیر رویدادها</option><option value="checkin">فقط ثبت ورود</option></select></label></div><p class="muted">کاربر باید قبلا ربات را در گفتگوی خصوصی شروع کرده باشد</p><button class="button" type="submit">ثبت دسترسی</button></form>
+        <div id="admins-list"></div>
+      </section>
 
       <section id="view-settings" data-panel="settings" hidden>
-        <div class="settings-grid"><div class="panel form-panel"><span class="eyebrow">داده‌های قابل انتقال</span><h2>دریافت نسخه پشتیبان</h2><p>فایل شامل اطلاعات کاربران و سفارش‌ها است و باید در محل خصوصی و امن نگهداری شود</p><div class="actions"><a class="button" href="/api/backup">دریافت پشتیبان JSON</a><a class="button secondary finance-owner-only" href="/api/finance/backup.json" hidden>پشتیبان خصوصی شامل امور مالی</a></div></div><div class="panel form-panel"><span class="eyebrow">مدیریت ظرفیت</span><h2>پاکسازی رزروهای منقضی</h2><p>رزروهایی که مهلت آن‌ها تمام شده آزاد می‌شوند تا ظرفیت دوباره در دسترس قرار بگیرد</p><button id="expire" class="button secondary" type="button">اجرای پاکسازی</button><p id="expire-result" role="status"></p></div></div>
+        <div class="settings-grid"><div class="panel form-panel"><span class="eyebrow">داده‌های قابل انتقال · مدیر و مالک</span><h2>دریافت نسخه پشتیبان</h2><p>فایل شامل اطلاعات کاربران و سفارش‌ها است و باید در محل خصوصی و امن نگهداری شود. پشتیبان خصوصی مالی فقط برای نقش مالک فعال است.</p><div class="actions"><a class="button" href="/api/backup">دریافت پشتیبان JSON</a><a class="button secondary finance-owner-only" href="/api/finance/backup.json" hidden>پشتیبان خصوصی شامل امور مالی (مالک)</a></div></div><div class="panel form-panel"><span class="eyebrow">مدیریت ظرفیت · مدیر و مالک</span><h2>پاکسازی رزروهای منقضی</h2><p>رزروهایی که مهلت آن‌ها تمام شده آزاد می‌شوند تا ظرفیت دوباره در دسترس قرار بگیرد. این عمل سفارش‌های تأییدشده را تغییر نمی‌دهد.</p><button id="expire" class="button secondary" type="button">اجرای پاکسازی</button><p id="expire-result" role="status"></p></div></div>
         <div class="panel form-panel">
           <h2>مسدودسازی‌های خودکار تلگرام</h2>
           <div id="telegram-abuse-blocks"></div>
         </div>
       </section>
 
-      <footer class="main-footer">انجمن علمی رباتیک دانشگاه فردوسی مشهد <span>مدیریت رویداد و بلیت</span></footer>
+      <footer class="main-footer"><span>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span><span>مدیریت رویداد، پرداخت و پذیرش</span></footer>
     </main>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
