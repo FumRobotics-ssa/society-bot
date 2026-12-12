@@ -255,6 +255,51 @@ test('bot and web approval paths produce one ledger row and changing event.price
   assert.equal((await store.getOrder(ordBot.id)).tickets.length, 1);
 });
 
+test('event tariff breakdown counts paid orders and follows the financial filters', async t => {
+  const { db, store, request } = fixture();
+  t.after(() => db.close());
+  await seedAcceptanceFixtures(db, store);
+  db.exec(`
+    UPDATE orders SET event_id=101, pricing_group='fum_student' WHERE id='ord-unfulfilled';
+    UPDATE orders SET pricing_group='general' WHERE id IN ('ord-rej','ord-pend');
+  `);
+  const auth = await cookie(db, 99);
+
+  const getEvent = async (section, filters = 'to=1405/09/30') => {
+    const response = await request(`/api/finance/events?section=${section}&event_id=101&from=1405/09/01&${filters}`, {
+      headers: { Cookie: auth },
+    });
+    assert.equal(response.status, 200);
+    const { items } = await response.json();
+    assert.equal(items.length, 1);
+    return items[0];
+  };
+
+  const breakdown = {
+    fum_student: { payment_count: 1, amount_toman: '200000' },
+    general: { payment_count: 1, amount_toman: '160000' },
+    fixed: { payment_count: 1, amount_toman: '240000' },
+  };
+  for (const section of ['calendar', 'cashflow']) {
+    const event = await getEvent(section);
+    assert.equal(event.pricing_mode, 'fixed');
+    assert.equal(event.ticket_cash_toman, '600000');
+    assert.equal(event.approved_seats_count, 4);
+    assert.deepEqual(event.ticket_cash_by_tariff, breakdown);
+  }
+
+  const filtered = await getEvent('cashflow', 'to=1405/09/30&account_id=2');
+  assert.deepEqual(filtered.ticket_cash_by_tariff, { general: breakdown.general, fixed: breakdown.fixed });
+  const beforeReceipt = await getEvent('calendar', 'to=1405/09/10');
+  assert.deepEqual(beforeReceipt.ticket_cash_by_tariff, { general: breakdown.general, fixed: breakdown.fixed });
+
+  db.exec("UPDATE events SET pricing_mode='differentiated' WHERE id=101");
+  const empty = await getEvent('calendar', 'to=1405/09/10&account_id=3');
+  assert.equal(empty.pricing_mode, 'differentiated');
+  assert.equal(empty.ticket_cash_toman, '0');
+  assert.deepEqual(empty.ticket_cash_by_tariff, {});
+});
+
 test('verify_without_ticket works at full capacity and preserves cash row on subsequent approval', async t => {
   const { db, store, request } = fixture();
   t.after(() => db.close());

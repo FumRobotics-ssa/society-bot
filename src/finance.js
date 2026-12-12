@@ -1579,14 +1579,15 @@ export class FinanceStore {
 
     const cashflowSql = `
       WITH scoped_orders AS (
-        SELECT o.event_id,
-          COALESCE(f.actual_amount_toman, o.unit_price * CASE WHEN o.team_registration=1 THEN 1 ELSE o.quantity END) AS ticket_cash_delta,
-          CASE WHEN o.status='approved' THEN o.unit_price * CASE WHEN o.team_registration=1 THEN 1 ELSE o.quantity END ELSE 0 END AS ticket_sales_delta
+        SELECT o.event_id, o.pricing_group, COUNT(*) AS payment_count,
+          SUM(COALESCE(f.actual_amount_toman, o.unit_price * CASE WHEN o.team_registration=1 THEN 1 ELSE o.quantity END)) AS ticket_cash_delta,
+          SUM(CASE WHEN o.status='approved' THEN o.unit_price * CASE WHEN o.team_registration=1 THEN 1 ELSE o.quantity END ELSE 0 END) AS ticket_sales_delta
         FROM orders o LEFT JOIN finance_order_cash f ON f.order_id=o.id
         WHERE o.unit_price>0 AND (o.status='approved' OR f.verified_at IS NOT NULL)
           AND COALESCE(f.received_at,f.verified_at,o.reviewed_at,o.created_at)>=?
           AND COALESCE(f.received_at,f.verified_at,o.reviewed_at,o.created_at)<?
           ${ordF.sql}
+        GROUP BY o.event_id, o.pricing_group
       ),
       scoped_entries AS (
         SELECT e.event_id,
@@ -1602,13 +1603,18 @@ export class FinanceStore {
         SELECT event_id,
           CAST(COALESCE(SUM(ticket_cash_delta),0) AS TEXT) AS ticket_cash_toman,
           CAST(COALESCE(SUM(ticket_sales_delta),0) AS TEXT) AS ticket_sales_toman,
+          json_group_object(pricing_group, json_object(
+            'payment_count', payment_count, 'amount_toman', CAST(ticket_cash_delta AS TEXT)
+          )) FILTER (WHERE pricing_group IS NOT NULL) AS ticket_cash_by_tariff,
           CAST(COALESCE(SUM(manual_income_delta),0) AS TEXT) AS manual_income_toman,
           CAST(COALESCE(SUM(expense_delta),0) AS TEXT) AS expense_toman,
           CAST(COALESCE(SUM(refund_delta),0) AS TEXT) AS refund_toman
         FROM (
-          SELECT event_id, ticket_cash_delta, ticket_sales_delta, 0 AS manual_income_delta, 0 AS expense_delta, 0 AS refund_delta FROM scoped_orders
+          SELECT event_id, pricing_group, payment_count, ticket_cash_delta, ticket_sales_delta,
+            0 AS manual_income_delta, 0 AS expense_delta, 0 AS refund_delta
+          FROM scoped_orders
           UNION ALL
-          SELECT event_id, 0, 0, manual_income_delta, expense_delta, refund_delta FROM scoped_entries
+          SELECT event_id, NULL, 0, 0, 0, manual_income_delta, expense_delta, refund_delta FROM scoped_entries
         )
         GROUP BY event_id
       ),
@@ -1654,7 +1660,7 @@ export class FinanceStore {
       outerSql = `
         ${cashflowSql}
         SELECT
-          e.id AS event_id, e.name AS event_name, e.starts_at, e.ends_at, e.active, e.archived, e.team_registration,
+          e.id AS event_id, e.name AS event_name, e.starts_at, e.ends_at, e.active, e.archived, e.team_registration, e.pricing_mode,
           fo.outcome, COALESCE(fo.note,'') AS outcome_note, COALESCE(fo.revision,0) AS outcome_revision,
           COALESCE(ro.approved_orders_count,0) AS approved_orders_count,
           COALESCE(ro.approved_seats_count,0) AS approved_seats_count,
@@ -1662,6 +1668,7 @@ export class FinanceStore {
           COALESCE(rt.checked_in_tickets_count,0) AS checked_in_tickets_count,
           COALESCE(em.ticket_cash_toman,'0') AS ticket_cash_toman,
           COALESCE(em.ticket_sales_toman,'0') AS ticket_sales_toman,
+          em.ticket_cash_by_tariff,
           COALESCE(em.manual_income_toman,'0') AS manual_income_toman,
           COALESCE(em.expense_toman,'0') AS expense_toman,
           COALESCE(em.refund_toman,'0') AS refund_toman
@@ -1695,13 +1702,14 @@ export class FinanceStore {
           em.event_id AS event_id,
           COALESCE(e.name,'بدون رویداد') AS event_name,
           e.starts_at, e.ends_at, COALESCE(e.active,0) AS active, COALESCE(e.archived,0) AS archived,
-          COALESCE(e.team_registration,0) AS team_registration,
+          COALESCE(e.team_registration,0) AS team_registration, e.pricing_mode,
           fo.outcome, COALESCE(fo.note,'') AS outcome_note, COALESCE(fo.revision,0) AS outcome_revision,
           COALESCE(ro.approved_orders_count,0) AS approved_orders_count,
           COALESCE(ro.approved_seats_count,0) AS approved_seats_count,
           COALESCE(rt.issued_tickets_count,0) AS issued_tickets_count,
           COALESCE(rt.checked_in_tickets_count,0) AS checked_in_tickets_count,
-          em.ticket_cash_toman, em.ticket_sales_toman, em.manual_income_toman, em.expense_toman, em.refund_toman
+          em.ticket_cash_toman, em.ticket_sales_toman, em.ticket_cash_by_tariff,
+          em.manual_income_toman, em.expense_toman, em.refund_toman
         FROM event_money em
         LEFT JOIN events e ON e.id=em.event_id
         LEFT JOIN finance_event_outcomes fo ON fo.event_id=em.event_id
@@ -1727,6 +1735,7 @@ export class FinanceStore {
         active: Boolean(r.active),
         archived: Boolean(r.archived),
         team_registration: Boolean(r.team_registration),
+        pricing_mode: r.pricing_mode,
         outcome: r.outcome || null,
         outcome_note: r.outcome_note || '',
         outcome_revision: Number(r.outcome_revision || 0),
@@ -1737,6 +1746,7 @@ export class FinanceStore {
         checked_in_tickets_count: Number(r.checked_in_tickets_count),
         ticket_cash_toman: r.ticket_cash_toman,
         ticket_sales_toman: r.ticket_sales_toman,
+        ticket_cash_by_tariff: JSON.parse(r.ticket_cash_by_tariff ?? '{}'),
         manual_income_toman: r.manual_income_toman,
         expense_toman: r.expense_toman,
         refund_toman: r.refund_toman,
