@@ -457,6 +457,12 @@ small {
   display: none;
 }
 
+@media (min-width: 901px) {
+  .brand-copy {
+    transform: translate(6px, 4px);
+  }
+}
+
 nav#nav {
   display: flex;
   flex-direction: column;
