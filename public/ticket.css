@@ -1,19 +1,5 @@
-@font-face {
-  font-family: Meem;
-  src: url("/fonts/Meem-Regular.ttf") format("truetype");
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: Meem;
-  src: url("/fonts/Meem-Bold.ttf") format("truetype");
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
 :root {
-  font-family: "Lahzeh", Meem, Tahoma, Arial, sans-serif;
+  font-family: Peyda, Tahoma, "Segoe UI", sans-serif;
   color: #fff;
   background: #0f131a;
   color-scheme: dark;

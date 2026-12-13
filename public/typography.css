@@ -70,7 +70,7 @@
   font-display: swap;
 }
 
-/* Public and print tickets preserve the existing Lahzeh typography. */
+/* Keep legacy Lahzeh faces available; ticket pages now use Peyda. */
 @font-face {
   font-family: "Lahzeh";
   src: local("Lahzeh Thin"), local("Lahzeh-Thin"), url("/fonts/lahzeh/Lahzeh-Thin.ttf") format("truetype");
