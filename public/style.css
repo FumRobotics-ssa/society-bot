@@ -391,12 +391,13 @@ small {
 .brand {
   text-decoration: none;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
+  justify-content: center;
   width: 100%;
   margin: 0 auto 6px;
-  text-align: center;
-  gap: 6px;
+  text-align: right;
+  gap: 8px;
 }
 
 .association-logo {
@@ -409,8 +410,8 @@ small {
 
 .sidebar-logo-wrap {
   display: block;
-  width: 56px;
-  height: 56px;
+  width: 48px;
+  height: 48px;
   flex: none;
 }
 
@@ -423,9 +424,10 @@ small {
 .brand-copy {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
   min-width: 0;
+  width: 155px;
 }
 
 .brand-title {
@@ -434,14 +436,18 @@ small {
   font-weight: 800;
   color: var(--ink);
   line-height: 1.35;
+  white-space: nowrap;
+  text-align-last: justify;
 }
 
 .brand-sub {
   display: block;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 400;
   color: var(--muted);
   line-height: 1.4;
+  white-space: nowrap;
+  text-align-last: justify;
 }
 
 .mobile-nav-current {
@@ -567,6 +573,7 @@ nav#nav {
   .brand {
     flex-direction: row;
     align-items: center;
+    justify-content: flex-start;
     text-align: right;
     margin: 0;
     gap: 10px;
@@ -585,9 +592,11 @@ nav#nav {
   .brand-copy {
     align-items: flex-start;
     min-width: 0;
+    width: auto;
   }
   .brand-title {
     font-size: 15px;
+    text-align-last: auto;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
