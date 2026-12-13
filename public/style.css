@@ -44,7 +44,7 @@
   --radius-card: 14px;
   --radius-dialog: 16px;
   --radius-badge: 999px;
-  --rail-width: 252px;
+  --rail-width: 300px;
   --content-max: 1440px;
   --sheet-max: 480px;
   --motion-quick: 180ms;
@@ -393,11 +393,11 @@ small {
   display: flex;
   flex-direction: row;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   width: 100%;
   margin: 0 auto 6px;
   text-align: right;
-  gap: 8px;
+  gap: 10px;
 }
 
 .association-logo {
@@ -410,8 +410,8 @@ small {
 
 .sidebar-logo-wrap {
   display: block;
-  width: 48px;
-  height: 48px;
+  width: 80px;
+  height: 80px;
   flex: none;
 }
 
@@ -427,7 +427,8 @@ small {
   align-items: stretch;
   gap: 2px;
   min-width: 0;
-  width: 155px;
+  flex: 1;
+  text-align: left;
 }
 
 .brand-title {
@@ -437,7 +438,6 @@ small {
   color: var(--ink);
   line-height: 1.35;
   white-space: nowrap;
-  text-align-last: justify;
 }
 
 .brand-sub {
@@ -447,7 +447,6 @@ small {
   color: var(--muted);
   line-height: 1.4;
   white-space: nowrap;
-  text-align-last: justify;
 }
 
 .mobile-nav-current {
@@ -537,8 +536,8 @@ nav#nav {
     gap: 10px;
   }
   .sidebar-logo-wrap {
-    width: 46px;
-    height: 46px;
+    width: 70px;
+    height: 70px;
   }
   .brand {
     margin-bottom: 2px;
@@ -582,8 +581,8 @@ nav#nav {
     width: auto;
   }
   .sidebar-logo-wrap {
-    width: 36px;
-    height: 36px;
+    width: 48px;
+    height: 48px;
   }
   .sidebar-logo {
     filter: none;
@@ -592,11 +591,11 @@ nav#nav {
   .brand-copy {
     align-items: flex-start;
     min-width: 0;
-    width: auto;
+    flex: 0 1 auto;
+    text-align: right;
   }
   .brand-title {
     font-size: 15px;
-    text-align-last: auto;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
