@@ -145,7 +145,7 @@ body::after {
 }
 .ticket-code { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ticket-code .ticket-label { margin: 0; }
-.ticket-code strong { font-family: ui-monospace, Consolas, monospace; font-size: 20px; letter-spacing: .07em; }
+.ticket-code strong { font-family: Peyda, Tahoma, "Segoe UI", sans-serif; font-size: 20px; letter-spacing: .07em; }
 .ticket-help, .ticket-holder { margin: 1px 0 0; text-align: center; font-size: 12px; line-height: 1.6; }
 .ticket-help { color: #b9cce9; }
 .print-help { width: 100%; text-align: center; }

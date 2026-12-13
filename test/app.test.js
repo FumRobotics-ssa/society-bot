@@ -98,7 +98,7 @@ test('team registration keeps another event receipt segregated and issues one ti
   const approved = await store.reviewOrder(booked.id, true, 99);
   assert.equal(orderAmount(approved), 14000);
   assert.equal(approved.tickets.length, 1);
-  assert.match(await (await request('/ticket/' + approved.tickets[0].token)).text(), /بلیت تیمی · 2 نفر/);
+  assert.match(await (await request('/ticket/' + approved.tickets[0].token)).text(), /بلیت تیمی · ۲ نفر/);
 
   const teams = new TeamRegistrations(store);
   await assert.rejects(() => teams.getOrderTeam(booked.id, 2), { code: 'NOT_FOUND' });
@@ -583,9 +583,16 @@ test('public ticket needs unpredictable token and reveals no name or phone', asy
   assert.equal((await request('/ticket/' + ticket.id)).status, 404);
   const page = await request('/ticket/' + ticket.token); const text = await page.text();
   assert.equal(page.status, 200); assert.ok(!text.includes('PrivateName')); assert.ok(!text.includes('09123456789')); assert.ok(!text.includes('<script>'));
+  const persianCode = ticket.checkin_code.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
+  assert.ok(text.includes(`<strong dir="ltr">${persianCode}</strong>`));
+  assert.ok(text.includes(`/ticket/${ticket.token}/qr.svg`));
+  assert.equal((await store.getTicket(persianCode)).id, ticket.id);
   const headers = { Cookie: await cookie(db, 99) };
   const printed = await request('/api/print?eventId=' + event.id, { headers });
-  assert.match(await printed.text(), /PrivateName Example/);
+  const printedText = await printed.text();
+  assert.match(printedText, /PrivateName Example/);
+  assert.match(printedText, /صفحه از ردیف ۱ تا ۱/);
+  assert.ok(printedText.includes(`<strong dir="ltr">${persianCode}</strong>`));
   const search = await request('/api/users?search=PrivateName%20Example', { headers });
   assert.deepEqual((await search.json()).map(user => user.full_name), ['PrivateName Example']);
   const image = await request('/ticket/' + ticket.token + '/qr.svg'); assert.equal(image.status, 200); assert.match(await image.text(), /<svg/); db.close();
@@ -594,12 +601,14 @@ test('Neshan location appears on issued ticket and invalid links are rejected', 
   const { db, store, request } = fixture();
   await store.upsertUser({ id: 1, first_name: 'علی' });
   await assert.rejects(store.savePlace({ name: 'سالن', capacity: 5, map_url: 'https://neshan.org.evil.test/maps' }), /لینک نشان/);
-  const place = await store.savePlace({ name: 'سالن', address: 'دانشگاه فردوسی مشهد', capacity: 5, map_url: 'https://neshan.org/maps/places/test' });
-  const event = await store.saveEvent({ name: 'رویداد', place_id: place.id, capacity: 5 });
+  const place = await store.savePlace({ name: 'سالن 2', address: 'دانشگاه فردوسی مشهد، پلاک 23', capacity: 5, map_url: 'https://neshan.org/maps/places/test' });
+  const event = await store.saveEvent({ name: 'رویداد 12', place_id: place.id, capacity: 5 });
   const { tickets } = await store.reserve(1, event.id, 1, 'map-test');
   const page = await request('/ticket/' + tickets[0].token);
   const text = await page.text();
-  assert.match(text, /دانشگاه فردوسی مشهد/);
+  assert.match(text, /رویداد ۱۲/);
+  assert.match(text, /سالن ۲/);
+  assert.match(text, /دانشگاه فردوسی مشهد، پلاک ۲۳/);
   assert.match(text, /href="https:\/\/neshan.org\/maps\/places\/test"/);
   db.close();
 });

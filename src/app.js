@@ -11,6 +11,8 @@ import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json;charset=utf-8', ...headers } });
 const html = text => new Response(text, { headers: { 'Content-Type': 'text/html;charset=utf-8' } });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]));
+const persianNumber = value => String(value ?? '').replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
+const escFa = value => esc(persianNumber(value));
 function fail(message, status = 400) { const error = new Error(message); error.httpStatus = status; throw error; }
 async function body(request, max = 1048576) {
   if (Number(request.headers.get('Content-Length') || 0) > max) fail('درخواست بیش از حد بزرگ است', 413);
@@ -52,12 +54,12 @@ function ticketHTML(ticket, env, print = false) {
       <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی مشهد</span></div>
     </header>`;
   const details = `<div class="ticket-content">
-      <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">${ticket.team_registration ? `بلیت تیمی · ${Number(ticket.quantity)} نفر` : 'بلیت رویداد'}</span><h2>${esc(ticket.event_name)}</h2>${ticket.place_name ? `<span class="ticket-event-place">${esc(ticket.place_name)}</span>` : ''}</section>
-      ${ticket.place_address || mapUrl ? `<div class="ticket-section ticket-address"><span class="ticket-label">نشانی</span>${ticket.place_address ? `<span class="ticket-value">${esc(ticket.place_address)}</span>` : ''}${mapUrl ? `<a class="ticket-map" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">موقعیت و مسیریابی در نشان</a>` : ''}</div>` : ''}
+      <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">${ticket.team_registration ? `بلیت تیمی · ${persianNumber(Number(ticket.quantity))} نفر` : 'بلیت رویداد'}</span><h2>${escFa(ticket.event_name)}</h2>${ticket.place_name ? `<span class="ticket-event-place">${escFa(ticket.place_name)}</span>` : ''}</section>
+      ${ticket.place_address || mapUrl ? `<div class="ticket-section ticket-address"><span class="ticket-label">نشانی</span>${ticket.place_address ? `<span class="ticket-value">${escFa(ticket.place_address)}</span>` : ''}${mapUrl ? `<a class="ticket-map" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">موقعیت و مسیریابی در نشان</a>` : ''}</div>` : ''}
       <div class="ticket-section ticket-status ${statusClass}"><span class="ticket-label">وضعیت ورود</span><strong>${status}</strong></div>
       <div class="ticket-section ticket-qr"><span class="ticket-label">اسکن بلیت</span><img src="/ticket/${ticket.token}/qr.svg" alt="کد QR بلیت" width="240" height="240"></div>
-      <div class="ticket-section ticket-code"><span class="ticket-label">کد پذیرش</span><strong dir="ltr">${esc(shortTicketCode(ticket.checkin_code))}</strong></div>
-      ${print ? `<p class="ticket-holder">${esc(ticket.full_name)}</p>` : ''}
+      <div class="ticket-section ticket-code"><span class="ticket-label">کد پذیرش</span><strong dir="ltr">${escFa(shortTicketCode(ticket.checkin_code))}</strong></div>
+      ${print ? `<p class="ticket-holder">${escFa(ticket.full_name)}</p>` : ''}
       <p class="ticket-help">برای ثبت ورود، کد را به مسئول پذیرش نشان دهید</p>
     </div>`;
   if (!print && ticket.poster_url) {
@@ -353,7 +355,7 @@ async function api(request, env, store, url) {
     const offset = pagination(url).offset, limit = Math.min(100, pagination(url).limit);
     const tickets = await store.listTickets({ eventId, offset, limit });
     const route = `/api/print?eventId=${encodeURIComponent(eventId)}&amp;limit=${limit}&amp;offset=`;
-    const nav = `<p class="print-help">صفحه از ردیف ${offset + 1} تا ${offset + tickets.length}<br>فقط بلیتهای تایید شده چاپ میشوند<br>برای ذخیره PDF یا چاپ از گزینه چاپ مرورگر استفاده کنید<br>${offset > 0 ? `<a href="${route}${Math.max(0, offset - limit)}">صفحه قبل</a> ` : ''}${tickets.length === limit ? `<a href="${route}${offset + limit}">صفحه بعد</a>` : ''}</p>`;
+    const nav = `<p class="print-help">صفحه از ردیف ${persianNumber(offset + 1)} تا ${persianNumber(offset + tickets.length)}<br>فقط بلیتهای تایید شده چاپ میشوند<br>برای ذخیره PDF یا چاپ از گزینه چاپ مرورگر استفاده کنید<br>${offset > 0 ? `<a href="${route}${Math.max(0, offset - limit)}">صفحه قبل</a> ` : ''}${tickets.length === limit ? `<a href="${route}${offset + limit}">صفحه بعد</a>` : ''}</p>`;
     return html(page(nav + tickets.filter(t => t.order_status === 'approved').map(t => ticketHTML(t, env, true)).join(''), 'چاپ بلیت'));
   }
   if (path === '/api/broadcast' && method === 'GET') return json(await store.listBroadcasts(pagination(url)));
