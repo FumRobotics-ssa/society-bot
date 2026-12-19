@@ -22,6 +22,27 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('waitlist grants a temporary last seat to one user and advances on withdrawal',async t=>{
+  const {db,store}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Limited event',capacity:1});
+  for(let id=1;id<=4;id++)await store.upsertUser({id,phone:'09120000000'});
+  const booked=await store.reserve(1,event.id,1,'waitlist-original');
+  assert.equal((await store.joinWaitlist(event.id,2)).joined,true);
+  assert.equal((await store.joinWaitlist(event.id,3)).joined,true);
+  assert.equal((await store.joinWaitlist(event.id,2)).duplicate,true);
+  await store.run("UPDATE orders SET status='cancelled' WHERE id=?",booked.order.id);
+  await assert.rejects(store.reserve(4,event.id,1,'waitlist-before-offer'),{code:'EVENT_FULL'});
+  await Promise.all([store.offerWaitlist(),store.offerWaitlist()]);
+  assert.equal((await store.one("SELECT user_id FROM event_waitlist WHERE status='offered'")).user_id,2);
+  assert.equal((await store.all("SELECT id FROM outbox WHERE dedupe_key LIKE 'waitlist:%'")).length,1);
+  await assert.rejects(store.reserve(4,event.id,1,'waitlist-outsider'),{code:'EVENT_FULL'});
+  await store.leaveWaitlist(event.id,2);await store.offerWaitlist();
+  assert.equal((await store.one("SELECT user_id FROM event_waitlist WHERE status='offered'")).user_id,3);
+  await store.reserve(3,event.id,1,'waitlist-accepted');
+  assert.equal((await store.one("SELECT status FROM event_waitlist WHERE user_id=3")).status,'accepted');
+  assert.equal((await store.getEvent(event.id)).remaining,0);
+});
+
 test('certificates are issued once for checked-in attendees and can be revoked',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   const event=await store.saveEvent({name:'Workshop',capacity:3});

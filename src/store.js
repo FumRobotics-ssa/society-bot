@@ -960,6 +960,42 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async joinWaitlist(eventId,userId) {
+    const id=int(eventId,'شناسه رویداد');
+    const existing=await this.one("SELECT id FROM event_waitlist WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",id,userId);
+    if(existing)return {joined:true,duplicate:true};
+    const r=await this.run(`INSERT OR IGNORE INTO event_waitlist(event_id,user_id)
+      SELECT e.id,u.id FROM events e JOIN users u ON u.id=? WHERE e.id=? AND ${REGISTRATION_OPEN}
+        AND e.team_registration=0 AND e.is_paid=0 AND e.pricing_mode='fixed' AND u.is_deleted=0 AND u.phone<>''
+        AND NOT EXISTS(SELECT 1 FROM orders WHERE event_id=e.id AND user_id=u.id AND ${OCCUPIED})
+        AND e.capacity<=(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})+
+          (SELECT COUNT(*) FROM event_waitlist WHERE event_id=e.id AND status='offered' AND offered_until>unixepoch())`,userId,id);
+    return {joined:Boolean(r.meta.changes)};
+  }
+  async leaveWaitlist(eventId,userId) {
+    await this.run("UPDATE event_waitlist SET status='withdrawn' WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",Number(eventId),Number(userId));
+  }
+  async hasOtherWaitlistOffer(eventId,userId) {
+    return Boolean(await this.one("SELECT 1 FROM event_waitlist WHERE event_id=? AND user_id<>? AND status='offered' AND offered_until>unixepoch()",Number(eventId),Number(userId)));
+  }
+  async offerWaitlist() {
+    await this.db.batch([
+      this.stmt(`UPDATE event_waitlist SET status='expired' WHERE status='offered' AND offered_until<=unixepoch()`),
+      this.stmt(`UPDATE event_waitlist SET status='withdrawn' WHERE status IN ('waiting','offered') AND EXISTS(
+        SELECT 1 FROM events e WHERE e.id=event_waitlist.event_id AND (e.archived=1 OR e.team_registration=1 OR e.is_paid=1 OR e.pricing_mode<>'fixed'))`),
+      this.stmt(`UPDATE event_waitlist SET status='offered',offered_until=unixepoch()+900
+        WHERE id IN (SELECT MIN(w.id) FROM event_waitlist w JOIN events e ON e.id=w.event_id JOIN users u ON u.id=w.user_id
+          WHERE w.status='waiting' AND u.is_deleted=0 AND ${REGISTRATION_OPEN}
+           AND e.team_registration=0 AND e.is_paid=0 AND e.pricing_mode='fixed'
+           AND NOT EXISTS(SELECT 1 FROM event_waitlist a WHERE a.event_id=e.id AND a.status='offered')
+           AND e.capacity>(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})
+           AND NOT EXISTS(SELECT 1 FROM orders WHERE event_id=e.id AND user_id=w.user_id AND ${OCCUPIED})
+          GROUP BY e.id)`),
+      this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',w.user_id,'text','یک جای خالی برای رویداد «'||e.name||'» تا ۱۵ دقیقه برای شما نگه داشته شد. برای ثبت‌نام: /start getTicket_'||e.id),
+        'waitlist:'||w.id FROM event_waitlist w JOIN events e ON e.id=w.event_id WHERE w.status='offered' AND w.offered_until>unixepoch()`),
+    ]);
+  }
   async issueCertificates(eventId,actorId) {
     const id=int(eventId,'شناسه رویداد');
     const result=await this.run(`INSERT OR IGNORE INTO event_certificates(event_id,user_id,token,holder_name,event_name,starts_at)

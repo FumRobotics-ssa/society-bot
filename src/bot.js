@@ -300,6 +300,9 @@ export async function handleUpdate(update, env, store) {
       throw error;
     }
     const { event } = pricing;
+    if ((event.remaining<=0 || (event.remaining===1 && await store.hasOtherWaitlistOffer(event.id,from.id))) && !event.is_paid && !event.team_registration && event.pricing_mode==='fixed' && !pricing.account_required) {
+      return sendEventDetails(event,`ظرفیت تکمیل است. برای ورود به فهرست انتظار: /waitlist ${event.id}\nبرای انصراف: /unwaitlist ${event.id}`,MENU);
+    }
     if (pricing.account_required) {
       if (!begin) return sendEventDetails(event, '', { inline_keyboard: [[{ text: 'ثبت‌نام', callback_data: `register:${id}` }]] });
       const existing = await store.getState(from.id);
@@ -735,6 +738,12 @@ export async function handleUpdate(update, env, store) {
       return send('👋 به ربات انجمن علمی رباتیک خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.', MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
+    if (command === 'waitlist' || command === 'unwaitlist') {
+      if(chat.type!=='private'||!/^\d+$/.test(arg))return send('دستور را همراه شناسهٔ رویداد در گفت‌وگوی خصوصی بفرستید.');
+      if(command==='unwaitlist'){await store.leaveWaitlist(Number(arg),from.id);return send('از فهرست انتظار خارج شدید.');}
+      const result=await store.joinWaitlist(Number(arg),from.id);
+      return send(result.joined?'در فهرست انتظار ثبت شدید.':'فهرست انتظار برای این رویداد یا حساب در دسترس نیست.');
+    }
     if (command === 'certificates') {
       if(chat.type!=='private') return send('گواهی‌ها را در گفت‌وگوی خصوصی دریافت کنید.');
       const rows=await store.listUserCertificates(from.id);
