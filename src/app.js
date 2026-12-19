@@ -8,6 +8,7 @@ import { FinanceStore, isFinanceEnabled } from './finance.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
 import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
 import { publicEventConfig, renderPublicEvent, renderUnavailableEvent, eventCalendar } from './public-events.js';
+import { exchangeWebRegistrationCode,webCookie,webUser } from './web-registration.js';
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json;charset=utf-8', ...headers } });
 const html = (text, status = 200) => new Response(text, { status, headers: { 'Content-Type': 'text/html;charset=utf-8' } });
@@ -103,6 +104,34 @@ async function api(request, env, store, url) {
   const path = url.pathname, method = request.method;
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) fail('روش درخواست مجاز نیست', 405);
   if (method !== 'GET' && !validOrigin(request, env)) fail('مبدا درخواست مجاز نیست', 403);
+  const webPath=path.match(/^\/api\/web-registration\/([0-9a-f]{32})(?:\/(login|quote|reserve))?$/);
+  if(webPath){
+    const [,slug,action]=webPath;
+    const config=publicEventConfig(env);
+    const event=config&&await store.getPublicEvent(slug);
+    if(!event||event.team_registration||!event.registration_open)fail('ثبت‌نام وب در دسترس نیست',404);
+    const session=await webUser(request,env.DB,event.id);
+    if(method==='GET'&&!action)return json({name:event.name,signed_in:Boolean(session),login_url:'https://t.me/'+config.username+'?start=web_'+event.id,form:session?await store.getRegistrationForm(event.id):null});
+    if(method==='POST'&&action==='login'){
+      const token=await exchangeWebRegistrationCode(env.DB,(await body(request,4096)).token,event.id);
+      if(!token)fail('لینک ورود نامعتبر یا منقضی شده است',401);
+      return json({ok:true},200,{'Set-Cookie':webCookie(request,token)});
+    }
+    if(!session)fail('ابتدا از طریق بات وارد شوید',401);
+    if(method==='POST'&&['quote','reserve'].includes(action)){
+      const data=await body(request,8192);
+      const pricing=await store.getEventPricing(session.user_id,event.id,env.FUM_STUDENT_NUMBER_LENGTH,{requirePhone:true});
+      if(pricing.requires_tariff_choice||pricing.requires_student_number)fail('تعرفه و اطلاعات دانشجویی را در بات تکمیل کنید',409);
+      if(pricing.unit_price>0&&!env.VERIFICATION_CHAT)fail('پرداخت این رویداد فعلاً در دسترس نیست',409);
+      if(action==='quote')return json(await store.quoteOrder(session.user_id,event.id,data.quantity,env.FUM_STUDENT_NUMBER_LENGTH));
+      if(typeof data.request_id!=='string'||!/^([a-f0-9-]{36})$/.test(data.request_id)||!data.quote)fail('اطلاعات سفارش نامعتبر است');
+      const result=await store.reserve(session.user_id,event.id,data.quote.quantity,'web:'+session.user_id+':'+data.request_id,
+        {...data.quote,registration_form:data.registration_form},env.FUM_STUDENT_NUMBER_LENGTH);
+      if(result.order.status==='approved')await notifyOrder(result.order,env,store);
+      return json({order_id:result.order.id,status:result.order.status,tickets:result.order.status==='approved'?result.tickets.map(t=>'/ticket/'+t.token):[],bot_url:'https://t.me/'+config.username});
+    }
+    fail('روش درخواست مجاز نیست',405);
+  }
   const posterMatch = path.match(/^\/api\/events\/(\d+)\/poster$/);
   if (posterMatch && method === 'GET') {
     const event = await store.getEvent(Number(posterMatch[1]));
@@ -536,7 +565,7 @@ async function route(request, env, ctx) {
       return new Response(request.method==='HEAD'?null:calendar,{headers:{'Content-Type':'text/calendar;charset=utf-8','Content-Disposition':'attachment; filename="event.ics"'}});
     }
     if (request.method === 'HEAD') return html(null, event ? 200 : 404);
-    return event ? html(renderPublicEvent({...event,calendar_path:url.pathname+'/calendar.ics'}, config)) : html(renderUnavailableEvent(), 404);
+    return event ? html(renderPublicEvent({...event,calendar_path:url.pathname+'/calendar.ics',web_path:'/event-web.html?event='+publicEvent[1]}, config)) : html(renderUnavailableEvent(), 404);
   }
   const ticket = url.pathname.match(/^\/ticket\/([a-f0-9]{64})(\/qr\.svg)?$/);
   if (ticket) {
@@ -555,7 +584,7 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

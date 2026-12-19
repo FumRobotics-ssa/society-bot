@@ -22,6 +22,36 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('Telegram web link is event-bound and one-use; web bookings share the reservation engine',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  env.PUBLIC_EVENT_ORGANIZER='Fixture';env.PUBLIC_EVENT_BOT_USERNAME='FixtureBot';
+  const event=await store.saveEvent({name:'Web event',capacity:1}),other=await store.saveEvent({name:'Other',capacity:1});
+  const pub=await store.publishEvent(event.id,''),otherPub=await store.publishEvent(other.id,'');
+  await store.upsertUser({id:1,phone:'09120000000'});await store.upsertUser({id:2,phone:'09120000001'});
+  const form=await store.saveRegistrationForm(event.id,[{label:'Reason',type:'text',required:true}],99);
+  await handleUpdate({update_id:50001,message:{from:{id:1},chat:{id:1,type:'private'},text:'/start web_'+event.id}},env,store);
+  const reply=await store.one("SELECT payload FROM outbox WHERE dedupe_key='update:50001:reply'");
+  const link=new URL(JSON.parse(reply.payload).reply_markup.inline_keyboard[0][0].url);
+  const token=new URLSearchParams(link.hash.slice(1)).get('login');
+  const path='/api/web-registration/'+pub.slug,wrong='/api/web-registration/'+otherPub.slug;
+  const post=(route,data,cookie='')=>request(route,{method:'POST',headers:{Origin:env.PUBLIC_URL,Cookie:cookie},body:JSON.stringify(data)});
+  assert.equal((await post(wrong+'/login',{token})).status,401);
+  const login=await post(path+'/login',{token});assert.equal(login.status,200);
+  const auth=login.headers.get('set-cookie').split(';')[0];
+  assert.equal((await post(path+'/login',{token})).status,401);
+  assert.equal((await post(wrong+'/quote',{quantity:1},auth)).status,401);
+  assert.equal((await request('/api/me',{headers:{Cookie:auth}})).status,401);
+  const quote=await (await post(path+'/quote',{quantity:1},auth)).json();
+  const payload={request_id:crypto.randomUUID(),quote,registration_form:{revision:form.revision,answers:['Web'] }};
+  const [web,bot]=await Promise.allSettled([post(path+'/reserve',payload,auth),store.reserve(2,event.id,1,'bot-race',{...quote,registration_form:{revision:form.revision,answers:['Bot']}})]);
+  assert.equal((await store.getEvent(event.id)).remaining,0);
+  assert.equal((await store.listOrders({eventId:event.id})).length,1);
+  if(web.value?.status===200){
+    const data=await web.value.json(),retry=await post(path+'/reserve',payload,auth);
+    assert.equal((await retry.json()).order_id,data.order_id);
+  }else assert.equal(bot.status,'fulfilled');
+});
+
 test('registration form enforces current version and stores answers with the order',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   const event=await store.saveEvent({name:'Form fixture',capacity:2});

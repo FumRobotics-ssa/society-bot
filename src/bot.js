@@ -5,6 +5,7 @@ import { formatEventSchedule } from '../public/jalali.js';
 import { telegramFetch } from './telegram-api.js';
 import { telegramReceipt } from './telegram-ingress.js';
 import { teamBot } from './team-bot.js';
+import { createWebRegistrationCode } from './web-registration.js';
 
 const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
 const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
@@ -748,6 +749,17 @@ export async function handleUpdate(update, env, store) {
     const command = match[1].toLowerCase();
     const arg = (match[2] || '').trim();
     if (command === 'start') {
+      if(/^web_\d+$/.test(arg)){
+        if(chat.type!=='private')return send('لینک ورود وب را در گفت‌وگوی خصوصی دریافت کنید.');
+        const eventId=Number(arg.slice(4));
+        const publication=await store.getEventPublication(eventId);
+        const event=await store.getEvent(eventId);
+        if(!publication?.published||!event?.registration_open||event.team_registration)return send('ثبت‌نام وب این رویداد در دسترس نیست.');
+        const account=await store.getUser(from.id);
+        if(!account?.phone)return send('ابتدا با /add_account حساب و شماره تماس را تکمیل کنید، سپس دوباره لینک ثبت‌نام وب را باز کنید.');
+        const token=await createWebRegistrationCode(store.db,from.id,eventId);
+        return send('لینک اختصاصی ثبت‌نام وب (پنج دقیقه اعتبار دارد).',{inline_keyboard:[[{text:'ورود به ثبت‌نام وب',url:link(env,'/event-web.html?event='+publication.slug+'#login='+token)}]]});
+      }
       const eventId = arg.startsWith(EVENT_LINK_PREFIX) ? arg.slice(EVENT_LINK_PREFIX.length) : '';
       if (/^\d+$/.test(eventId)) return await selectEvent(eventId);
       if (arg.startsWith(EVENT_LINK_PREFIX)) return send('⚠️ لینک ثبت‌نام رویداد معتبر نیست.\n\nمی‌توانید رویدادهای فعال را از منوی «رویدادها» ببینید.', MENU);

@@ -367,6 +367,8 @@ export async function maintenance(env, at = new Date()) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM login_codes WHERE expires_at<?').bind(now()),
     env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at<?').bind(now()),
+    env.DB.prepare('DELETE FROM web_registration_codes WHERE expires_at<?').bind(now()),
+    env.DB.prepare('DELETE FROM web_registration_sessions WHERE expires_at<?').bind(now()),
     env.DB.prepare(`DELETE FROM inbox WHERE update_id IN (SELECT update_id FROM inbox INDEXED BY inbox_retention
       WHERE status='done' AND processed_at<? ORDER BY processed_at LIMIT 150)`).bind(now() - 7 * 86400),
     env.DB.prepare(`DELETE FROM outbox WHERE id IN (SELECT id FROM outbox INDEXED BY outbox_retention
