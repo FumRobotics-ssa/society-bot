@@ -21,6 +21,328 @@ function fixture() {
   return { db, env, store, request };
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
+
+test('paid and team waitlists hold requested seats until the order reservation',async t=>{
+  const {db,store}=fixture();t.after(()=>db.close());
+  for(let id=1;id<=4;id++)await store.upsertUser({id,phone:'09120000000'});
+  const paid=await store.saveEvent({name:'Paid',capacity:1,is_paid:true,price:2000});
+  const first=await store.reserve(1,paid.id,1,'paid-waitlist-first');
+  assert.equal((await store.joinWaitlist(paid.id,2,1,false)).joined,false);
+  assert.equal((await store.joinWaitlist(paid.id,2,1,true)).joined,true);
+  await store.cancelOrder(first.order.id,1);await store.offerWaitlist(true);
+  await assert.rejects(store.reserve(3,paid.id,1,'paid-waitlist-other'),{code:'EVENT_FULL'});
+  const booked=await store.reserve(2,paid.id,1,'paid-waitlist-next');
+  assert.equal(booked.order.status,'reserved');
+  assert.equal((await store.one('SELECT status FROM event_waitlist WHERE event_id=? AND user_id=2',paid.id)).status,'accepted');
+  const team=await store.saveEvent({name:'Team',capacity:3,is_paid:true,price:5000,team_registration:true,team_min_members:2,registration_closes_at:Math.floor(Date.now()/1000)+3600});
+  const draft={id:'waitlist-team',name:'Team A',members_json:'["Leader","Member"]',document_file_id:'pdf'};
+  await store.run("INSERT INTO team_registrations(id,event_id,captain_id,name,members_json,members_ready,document_file_id,document_name) VALUES(?,?,1,?,?,1,?,'design.pdf')",draft.id,team.id,draft.name,draft.members_json,draft.document_file_id);
+  const teamBooking=await store.reserve(1,team.id,2,'team-waitlist-first',null,null,draft);
+  assert.equal((await store.joinWaitlist(team.id,2,2,true)).joined,true);
+  await store.cancelOrder(teamBooking.order.id,1);await store.offerWaitlist(true);
+  assert.equal(await store.otherWaitlistHold(team.id,3),2);
+});
+
+test('configured association displays its own name and disallows university-specific pricing',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  env.ASSOCIATION_NAME='Example <Association>';
+  env.ASSETS={fetch:async()=>new Response(readFileSync(new URL('../public/admin.html',import.meta.url),'utf8'))};
+  const panel=await (await request('/admin')).text();
+  assert.match(panel,/data-organizer>Example &lt;Association&gt;/);
+  assert.doesNotMatch(panel,/href="\/favicon/);
+  const owner=await cookie(db,99);
+  const response=await request('/api/events',{method:'POST',headers:{Cookie:owner,Origin:env.PUBLIC_URL},body:JSON.stringify({name:'Other',capacity:1,pricing_mode:'differentiated'})});
+  assert.equal(response.status,409);
+  await store.upsertUser({id:1});
+  const event=await store.saveEvent({name:'Fixture',capacity:1});
+  const [ticket]=(await store.reserve(1,event.id,1,'brand-fixture')).tickets;
+  assert.match(await (await request('/ticket/'+ticket.token)).text(),/Example &lt;Association&gt;/);
+});
+
+test('gate reconciliation preserves first check-in and records cross-device duplicates',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Gates',capacity:2}),other=await store.saveEvent({name:'Other',capacity:1});
+  await store.upsertUser({id:1,full_name:'Private Participant',phone:'09120000000'});
+  const [ticket]=(await store.reserve(1,event.id,1,'gate-ticket')).tickets;
+  const future=Math.floor(Date.now()/1000)+3600;
+  await store.grantEventAccess(event.id,5,'checkin',future,99);
+  await store.grantEventAccess(event.id,6,'checkin',future,99);
+  const c1=await cookie(db,5),c2=await cookie(db,6),owner=await cookie(db,99);
+  const path='/api/gates/'+event.id,call=(route,auth,method='GET',data)=>request(route,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL},body:data===undefined?undefined:JSON.stringify(data)});
+  assert.equal((await call('/api/gates/'+other.id+'/manifest',c1)).status,404);
+  const manifest=await (await call(path+'/manifest',c1)).json();
+  assert.equal(manifest.tickets.length,1);
+  assert.equal(manifest.tickets[0].digest,await digest(ticket.token));
+  assert.doesNotMatch(JSON.stringify(manifest),/Private Participant|09120000000/);
+  const observed_at=Math.floor(Date.now()/1000);
+  const one={id:crypto.randomUUID(),ticket_id:ticket.id,gate:'East',observed_at};
+  const two={...one,id:crypto.randomUUID(),gate:'West'};
+  const results=await Promise.all([call(path+'/sync',c1,'POST',{scans:[one]}),call(path+'/sync',c2,'POST',{scans:[two]})]);
+  const outcomes=await Promise.all(results.map(r=>r.json()));
+  assert.deepEqual(outcomes.flat().map(x=>x.result).sort(),['accepted','duplicate']);
+  const again=await (await call(path+'/sync',c1,'POST',{scans:[one]})).json();
+  assert.deepEqual(again,outcomes[0]);
+  assert.equal((await call(path+'/report',c1)).status,403);
+  const report=await (await call(path+'/report',owner)).text();
+  assert.match(report,/East/);assert.match(report,/West/);
+  assert.equal((await store.listGateScans(event.id)).length,2);
+});
+
+test('application intake enforces deadline and reviewer event scope',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Call',capacity:2}),other=await store.saveEvent({name:'Other',capacity:2});
+  const future=Math.floor(Date.now()/1000)+3600;
+  await store.saveEventCall(event.id,{enabled:true,closes_at:future,prompt:'Explain your project'},99);
+  await store.upsertUser({id:1,phone:'09120000000',full_name:'Applicant'});
+  const from={id:1},chat={id:1,type:'private'};let updateId=60000;
+  const say=fields=>handleUpdate({update_id:++updateId,message:{from,chat,...fields}},env,store);
+  await say({text:'/apply '+event.id});await say({text:'My design'});
+  await say({document:{mime_type:'application/pdf',file_size:200,file_id:'fixture-pdf'}});
+  const [submitted]=await store.listApplications(event.id);
+  assert.equal(submitted.has_file,1);
+  await store.grantEventAccess(other.id,5,'manager',future,99);
+  await store.grantEventAccess(event.id,6,'manager',future,99);
+  const otherCookie=await cookie(db,5),reviewer=await cookie(db,6);
+  const path='/api/events/'+event.id+'/applications';
+  const call=(route,auth,method='GET',data)=>request(route,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL},body:data===undefined?undefined:JSON.stringify(data)});
+  assert.equal((await call(path,otherCookie)).status,404);
+  assert.equal((await call(path+'/'+submitted.id,reviewer,'PATCH',{status:'accepted',note:'Approved'})).status,200);
+  assert.equal((await store.userApplications(1))[0].status,'accepted');
+  assert.equal((await call(path+'/'+submitted.id,reviewer,'PATCH',{status:'rejected',note:'Retry'})).status,409);
+  assert.equal((await store.all("SELECT 1 FROM outbox WHERE dedupe_key LIKE 'application-review:%'")).length,1);
+  await store.saveEventCall(event.id,{enabled:false,closes_at:future,prompt:'Closed'},99);
+  await store.upsertUser({id:2,phone:'09120000001'});
+  await assert.rejects(store.submitApplication(event.id,2,'late',null,'late-apply'),{code:'INVALID_INPUT'});
+});
+
+test('Telegram web link is event-bound and one-use; web bookings share the reservation engine',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  env.PUBLIC_EVENT_ORGANIZER='Fixture';env.PUBLIC_EVENT_BOT_USERNAME='FixtureBot';
+  const event=await store.saveEvent({name:'Web event',capacity:1}),other=await store.saveEvent({name:'Other',capacity:1});
+  const pub=await store.publishEvent(event.id,''),otherPub=await store.publishEvent(other.id,'');
+  await store.upsertUser({id:1,phone:'09120000000'});await store.upsertUser({id:2,phone:'09120000001'});
+  const form=await store.saveRegistrationForm(event.id,[{label:'Reason',type:'text',required:true}],99);
+  await handleUpdate({update_id:50001,message:{from:{id:1},chat:{id:1,type:'private'},text:'/start web_'+event.id}},env,store);
+  const reply=await store.one("SELECT payload FROM outbox WHERE dedupe_key='update:50001:reply'");
+  const link=new URL(JSON.parse(reply.payload).reply_markup.inline_keyboard[0][0].url);
+  const token=new URLSearchParams(link.hash.slice(1)).get('login');
+  const path='/api/web-registration/'+pub.slug,wrong='/api/web-registration/'+otherPub.slug;
+  const post=(route,data,cookie='')=>request(route,{method:'POST',headers:{Origin:env.PUBLIC_URL,Cookie:cookie},body:JSON.stringify(data)});
+  assert.equal((await post(wrong+'/login',{token})).status,401);
+  const login=await post(path+'/login',{token});assert.equal(login.status,200);
+  const auth=login.headers.get('set-cookie').split(';')[0];
+  assert.equal((await post(path+'/login',{token})).status,401);
+  assert.equal((await post(wrong+'/quote',{quantity:1},auth)).status,401);
+  assert.equal((await request('/api/me',{headers:{Cookie:auth}})).status,401);
+  const quote=await (await post(path+'/quote',{quantity:1},auth)).json();
+  const payload={request_id:crypto.randomUUID(),quote,registration_form:{revision:form.revision,answers:['Web'] }};
+  const [web,bot]=await Promise.allSettled([post(path+'/reserve',payload,auth),store.reserve(2,event.id,1,'bot-race',{...quote,registration_form:{revision:form.revision,answers:['Bot']}})]);
+  assert.equal((await store.getEvent(event.id)).remaining,0);
+  assert.equal((await store.listOrders({eventId:event.id})).length,1);
+  if(web.value?.status===200){
+    const data=await web.value.json(),retry=await post(path+'/reserve',payload,auth);
+    assert.equal((await retry.json()).order_id,data.order_id);
+  }else assert.equal(bot.status,'fulfilled');
+});
+
+test('registration form enforces current version and stores answers with the order',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Form fixture',capacity:2});
+  await store.upsertUser({id:1,phone:'09120000000',full_name:'Applicant'});
+  const form=await store.saveRegistrationForm(event.id,[{label:'سال ورود',type:'number',required:true},{label:'شرکت قبلی',type:'yesno',required:false}],99);
+  await assert.rejects(store.reserve(1,event.id,1,'form-missing'),{code:'FORM_CHANGED'});
+  const quote=await store.quoteOrder(1,event.id,1);
+  await assert.rejects(store.reserve(1,event.id,1,'invalid',{...quote,registration_form:{revision:form.revision,answers:['abc','خیر']}}),{code:'INVALID_INPUT'});
+  let updateId=40000;
+  const from={id:1},chat={id:1,type:'private'};
+  const say=text=>handleUpdate({update_id:++updateId,message:{from,chat,text}},env,store);
+  await say('/start getTicket_'+event.id);
+  assert.equal((await store.getState(1)).step,'registration_form');
+  await say('۱۴۰۵');await say('خیر');await say('1');
+  const state=JSON.parse((await store.getState(1)).data_json);
+  assert.equal(state.registration_form.revision,form.revision);
+  await handleUpdate({update_id:++updateId,callback_query:{id:'confirm-form',from,message:{chat},data:'rq:y:'+state.quote_nonce}},env,store);
+  const rows=await store.listRegistrationAnswers(event.id);
+  assert.equal(rows.length,1);
+  assert.deepEqual(JSON.parse(rows[0].answers_json).map(x=>x.answer),['1405','خیر']);
+  const path='/api/events/'+event.id+'/registration-form/export';
+  assert.equal((await request(path)).status,401);
+  assert.match(await (await request(path,{headers:{Cookie:await cookie(db,99)}})).text(),/1405/);
+  await store.saveRegistrationForm(event.id,[{label:'پرسش جدید',type:'text',required:true}],99);
+  await assert.rejects(store.reserve(1,event.id,1,'stale',{...quote,registration_form:{revision:form.revision,answers:['1405','خیر']}}),{code:'FORM_CHANGED'});
+});
+
+test('waitlist grants a temporary last seat to one user and advances on withdrawal',async t=>{
+  const {db,store}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Limited event',capacity:1});
+  for(let id=1;id<=4;id++)await store.upsertUser({id,phone:'09120000000'});
+  const booked=await store.reserve(1,event.id,1,'waitlist-original');
+  assert.equal((await store.joinWaitlist(event.id,2)).joined,true);
+  assert.equal((await store.joinWaitlist(event.id,3)).joined,true);
+  assert.equal((await store.joinWaitlist(event.id,2)).duplicate,true);
+  await store.run("UPDATE orders SET status='cancelled' WHERE id=?",booked.order.id);
+  await assert.rejects(store.reserve(4,event.id,1,'waitlist-before-offer'),{code:'EVENT_FULL'});
+  await Promise.all([store.offerWaitlist(),store.offerWaitlist()]);
+  assert.equal((await store.one("SELECT user_id FROM event_waitlist WHERE status='offered'")).user_id,2);
+  assert.equal((await store.all("SELECT id FROM outbox WHERE dedupe_key LIKE 'waitlist:%'")).length,1);
+  await assert.rejects(store.reserve(4,event.id,1,'waitlist-outsider'),{code:'EVENT_FULL'});
+  await store.leaveWaitlist(event.id,2);await store.offerWaitlist();
+  assert.equal((await store.one("SELECT user_id FROM event_waitlist WHERE status='offered'")).user_id,3);
+  await store.reserve(3,event.id,1,'waitlist-accepted');
+  assert.equal((await store.one("SELECT status FROM event_waitlist WHERE user_id=3")).status,'accepted');
+  assert.equal((await store.getEvent(event.id)).remaining,0);
+});
+
+test('certificates are issued once for checked-in attendees and can be revoked',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Workshop',capacity:3});
+  await store.upsertUser({id:1,full_name:'Present attendee',phone:'09120000000'});
+  await store.upsertUser({id:2,full_name:'Absent attendee',phone:'09120000001'});
+  const ticket=(await store.reserve(1,event.id,1,'certificate-1')).tickets[0];
+  await store.reserve(2,event.id,1,'certificate-2');
+  await store.checkIn(ticket.token,99);
+  const owner=await cookie(db,99), path='/api/events/'+event.id+'/certificates';
+  const call=(route,method='GET',auth=owner)=>request(route,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL}});
+  assert.equal((await call(path,'POST','')).status,401);
+  assert.equal((await (await call(path,'POST')).json()).issued,1);
+  assert.equal((await (await call(path,'POST')).json()).issued,0);
+  const [certificate]=await (await call(path)).json();
+  const publicPath='/certificate/'+certificate.token;
+  assert.match(await (await request(publicPath)).text(),/Present attendee/);
+  assert.equal((await request('/certificate/'+'0'.repeat(48))).status,404);
+  await store.undoCheckIn(ticket.token,99);
+  assert.doesNotMatch(await (await request(publicPath)).text(),/Present attendee/);
+  await store.checkIn(ticket.token,99);
+  assert.equal((await call(path+'/'+certificate.token,'DELETE')).status,200);
+  assert.doesNotMatch(await (await request(publicPath)).text(),/Present attendee/);
+});
+
+test('calendar is public only for published events and reminders are opt-in and deduplicated',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  env.PUBLIC_EVENT_ORGANIZER='Association';env.PUBLIC_EVENT_BOT_USERNAME='FixtureBot';
+  const start=new Date(Date.now()+3600000).toISOString();
+  const event=await store.saveEvent({name:'Workshop, test',capacity:2,starts_at:start,description:'Internal note'});
+  const published=await store.publishEvent(event.id,'');
+  const route='/event/'+published.slug+'/calendar.ics';
+  const response=await request(route);
+  assert.equal(response.status,200);const calendar=await response.text();
+  assert.match(calendar,/BEGIN:VCALENDAR/);assert.match(calendar,/SUMMARY:Workshop\\, test/);assert.doesNotMatch(calendar,/Internal note/);
+  await store.upsertUser({id:1,phone:'09120000000'});
+  await store.upsertUser({id:2,phone:'09120000001'});
+  assert.equal(await store.setEventReminder(event.id,2,true),false);
+  await store.reserve(1,event.id,1,'calendar-1');
+  assert.equal(await store.setEventReminder(event.id,1,true),true);
+  const epoch=Math.floor(Date.now()/1000);
+  await store.queueEventReminders(epoch);await store.queueEventReminders(epoch);
+  assert.equal((await store.all("SELECT * FROM outbox WHERE dedupe_key LIKE 'reminder:%'")).length,1);
+  await store.setEventReminder(event.id,1,false);
+  await store.queueEventReminders(epoch);
+  assert.equal((await store.all("SELECT * FROM outbox WHERE dedupe_key LIKE 'reminder:%'")).length,0);
+  await store.unpublishEvent(event.id);assert.equal((await request(route)).status,404);
+});
+
+test('event team roles isolate registration, attendance, export and existing sessions', async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const first=await store.saveEvent({name:'First',capacity:2});
+  const second=await store.saveEvent({name:'Second',capacity:2});
+  await store.upsertUser({id:1,full_name:'First attendee',phone:'09120000000'});
+  await store.upsertUser({id:2,full_name:'Other attendee',phone:'09120000001'});
+  const a=(await store.reserve(1,first.id,1,'team-a')).tickets[0];
+  const b=(await store.reserve(2,second.id,1,'team-b')).tickets[0];
+  const owner=await cookie(db,99),manager=await cookie(db,10),checker=await cookie(db,11);
+  const call=(path,auth=owner,method='GET',data)=>request(path,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL},body:data===undefined?undefined:JSON.stringify(data)});
+  const base='/api/event-team/'+first.id;
+  for(const [user_id,role] of [[10,'manager'],[11,'checkin']]){
+    assert.equal((await call(base+'/members',owner,'POST',{user_id,role,expires_at:Math.floor(Date.now()/1000)+3600})).status,200);
+  }
+  assert.equal((await call('/api/me',manager)).status,200);
+  await handleUpdate({update_id:30000,message:{from:{id:10},chat:{id:10,type:'private'},text:'/admin'}},env,store);
+  const outbound=await store.one("SELECT payload FROM outbox WHERE dedupe_key='update:30000:reply'");
+  assert.match(JSON.parse(outbound.payload).reply_markup.inline_keyboard[0][0].url,/\/event-team.html#login=/);
+  assert.deepEqual((await (await call('/api/event-team/events',manager)).json()).map(e=>e.id),[first.id]);
+  assert.equal((await call('/api/users',manager)).status,403);
+  assert.equal((await call('/api/check-in',checker,'POST',{token:b.token})).status,403);
+  assert.equal((await call(base+'/check-in',checker,'POST',{token:b.token})).status,409);
+  assert.equal((await call(base+'/check-in',checker,'POST',{token:a.token})).status,200);
+  assert.equal((await call(base+'/export',checker)).status,403);
+  assert.equal((await call('/api/event-team/'+second.id+'/export',manager)).status,404);
+  const exported=await (await call(base+'/export',manager)).text();
+  assert.match(exported,/First attendee/);assert.doesNotMatch(exported,/Other attendee/);
+  assert.equal((await call(base+'/registration',manager,'PATCH',{active:false})).status,200);
+  assert.equal((await store.getEvent(first.id)).active,0);
+  assert.equal((await store.getEvent(second.id)).active,1);
+  assert.equal((await call(base+'/members/10',owner,'DELETE')).status,200);
+  assert.equal((await call('/api/me',manager)).status,401);
+  await store.run('UPDATE event_access SET expires_at=unixepoch()-1 WHERE user_id=11');
+  assert.equal((await call('/api/me',checker)).status,401);
+});
+
+test('public event pages require explicit publication and follow live registration status', async t => {
+  const { db, env, store, request } = fixture();
+  t.after(() => db.close());
+  const place = await store.savePlace({ name: 'تالار', address: 'نشانی عمومی', capacity: 1 });
+  const event = await store.saveEvent({
+    name: 'کارگاه & گفتگو', description: 'توضیحات داخلی', payment_instructions: 'اطلاعات واریز خصوصی',
+    place_id: place.id, active: 0, capacity: 1, starts_at: '2040-05-01T10:00:00Z',
+    poster_url: 'https://example.test/hidden-poster.png',
+  });
+  const path = `/api/events/${event.id}/publication`;
+  const owner = await cookie(db, 99);
+  const patch = (data, auth = owner) => request(path, {
+    method: 'PATCH', headers: { Cookie: auth, Origin: env.PUBLIC_URL }, body: JSON.stringify(data),
+  });
+  assert.equal((await patch({ published: true })).status, 404);
+  env.PUBLIC_EVENT_ORGANIZER = 'انجمن نمونه';
+  env.PUBLIC_EVENT_BOT_USERNAME = 'ExampleAssociationBot';
+  assert.equal((await patch({ published: true }, '')).status, 401);
+  await store.setAdmin(5, 'checkin');
+  assert.equal((await patch({ published: true }, await cookie(db, 5))).status, 403);
+  assert.deepEqual(await (await request(path, { headers: { Cookie: owner } })).json(), { published: false, summary: '', path: null });
+  assert.equal((await patch({ published: true })).status, 409);
+
+  await store.saveEvent({ active: 1 }, event.id);
+  assert.equal(await store.getPublicEvent('0'.repeat(32)), null);
+  const saved = await patch({ published: true, summary: 'معرفی عمومی <کارگاه>' });
+  assert.equal(saved.status, 200);
+  const published = await saved.json();
+  assert.match(published.path, /^\/event\/[0-9a-f]{32}$/);
+  const opened = await request(published.path);
+  const markup = await opened.text();
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.get('Cache-Control'), 'no-store');
+  assert.match(markup, /کارگاه &amp; گفتگو/);
+  assert.match(markup, /معرفی عمومی &lt;کارگاه&gt;/);
+  assert.match(markup, /نشانی عمومی/);
+  assert.match(markup, /رایگان/);
+  assert.match(markup, /ساعت ۱۳:۳۰/);
+  assert.match(markup, new RegExp(`https://t.me/ExampleAssociationBot\\?start=getTicket_${event.id}`));
+  assert.doesNotMatch(markup, /توضیحات داخلی|اطلاعات واریز خصوصی|hidden-poster/);
+  const head = await request(published.path, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+
+  await store.upsertUser({ id: 1, phone: '09120000000', full_name: 'شرکت‌کننده آزمایشی' });
+  await store.reserve(1, event.id, 1, 'last-seat');
+  const full = await (await request(published.path)).text();
+  assert.match(full, /ظرفیت تکمیل است/);
+  assert.doesNotMatch(full, /ثبت‌نام در تلگرام|شرکت‌کننده آزمایشی|09120000000/);
+  await store.saveEvent({ registration_closes_at: 1700000000 }, event.id);
+  assert.match(await (await request(published.path)).text(), /مهلت ثبت‌نام پایان یافته است/);
+  await store.saveEvent({ active: 0 }, event.id);
+  assert.match(await (await request(published.path)).text(), /ثبت‌نام متوقف است/);
+
+  assert.equal((await patch({ published: false })).status, 200);
+  assert.equal((await request(published.path)).status, 404);
+  await store.saveEvent({ active: 1 }, event.id);
+  const again = await patch({ published: true, summary: 'معرفی تازه' });
+  assert.equal((await again.json()).path, published.path);
+  const snapshot = await request('/api/backup', { headers: { Cookie: owner } });
+  assert.equal(snapshot.status, 200);
+  assert.ok((await snapshot.json()).tables.event_publications.some(row => row.event_id === event.id && row.published === 1));
+  await store.deleteEvent(event.id);
+  assert.equal((await request(published.path)).status, 404);
+});
+
 test('team registration keeps another event receipt segregated and issues one ticket for one team fee', async t => {
   const { db, env, store, request } = fixture();
   t.after(() => db.close());

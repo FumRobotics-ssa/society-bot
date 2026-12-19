@@ -13,7 +13,7 @@ export async function safeEqual(a, b) {
 }
 export async function roleFor(env, store, userId) {
   if (ownerIds(env).includes(String(userId))) return 'owner';
-  return (await store.getAdmin(userId))?.role || null;
+  return (await store.getAdmin(userId))?.role || (await store.hasEventAccess(userId) ? 'event_staff' : null);
 }
 export async function createLoginCode(db, userId) {
   const token = crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');

@@ -7,9 +7,11 @@ import { notifyOrder } from './bot.js';
 import { FinanceStore, isFinanceEnabled } from './finance.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
 import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
+import { publicEventConfig, renderPublicEvent, renderUnavailableEvent, eventCalendar } from './public-events.js';
+import { exchangeWebRegistrationCode,webCookie,webUser } from './web-registration.js';
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json;charset=utf-8', ...headers } });
-const html = text => new Response(text, { headers: { 'Content-Type': 'text/html;charset=utf-8' } });
+const html = (text, status = 200) => new Response(text, { status, headers: { 'Content-Type': 'text/html;charset=utf-8' } });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]));
 const persianNumber = value => String(value ?? '').replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
 const escFa = value => esc(persianNumber(value));
@@ -45,11 +47,12 @@ function shortTicketCode(value) {
 }
 function qrSvg(url) { const code = qr(0, 'M'); code.addData(url); code.make(); return code.createSvgTag({ cellSize: 4, margin: 16, scalable: true }); }
 function ticketHTML(ticket, env, print = false) {
+  const association=env.ASSOCIATION_NAME?.trim();
   const mapUrl = neshanUrl(ticket.place_map_url);
   const valid = ticket.order_status === 'approved';
   const status = valid ? ticket.checked_in_at ? 'ورود ثبت شده' : 'بلیت معتبر' : 'این بلیت معتبر نیست';
   const statusClass = valid ? ticket.checked_in_at ? 'is-checked-in' : 'is-valid' : 'is-invalid';
-  const brand = `<header class="ticket-brand">
+  const brand = association?`<header class="ticket-brand"><div class="ticket-brand-copy"><strong>${esc(association)}</strong></div></header>`:`<header class="ticket-brand">
       <picture class="ticket-logo-wrap"><source media="print" srcset="/logo.png"><img class="association-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی مشهد" width="76" height="76"></picture>
       <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی مشهد</span></div>
     </header>`;
@@ -69,6 +72,20 @@ function ticketHTML(ticket, env, print = false) {
   return `<article class="ticket">${brand}${details}</article>`;
 }
 function page(content, title = 'بلیت انجمن رباتیک') { return `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png"><link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="shortcut icon" href="/favicon.ico"><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/ticket.css"><body><main>${content}</main><script src="/grid.js" defer></script></body></html>`; }
+async function associationPanel(asset,env,association,method){
+  const response=await env.ASSETS.fetch(new Request(asset));
+  if(!response.ok)return response;
+  const content=(await response.text())
+    .replace('class="admin-page"','class="admin-page association-instance"')
+    .replace(/<!-- original-icons -->[\s\S]*?<!-- \/original-icons -->/,'')
+    .replace(/( data-organizer>)[^<]*/g,(_,tagEnd)=>tagEnd+esc(association))
+    .replace(/<option value="differentiated">[^<]*<\/option>/,'');
+  return html(method==='HEAD'?null:content);
+}
+function brandedTicketPage(content,title,env){
+  const rendered=page(content,title);
+  return html(env.ASSOCIATION_NAME?.trim()?rendered.replace(/<link rel="(?:icon|apple-touch-icon|shortcut icon)"[^>]*>/g,''):rendered);
+}
 function pagination(url) { return { limit: Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100)), offset: Math.max(0, Number(url.searchParams.get('offset')) || 0) }; }
 async function allPages(loader) {
   const rows = [];
@@ -102,6 +119,34 @@ async function api(request, env, store, url) {
   const path = url.pathname, method = request.method;
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) fail('روش درخواست مجاز نیست', 405);
   if (method !== 'GET' && !validOrigin(request, env)) fail('مبدا درخواست مجاز نیست', 403);
+  const webPath=path.match(/^\/api\/web-registration\/([0-9a-f]{32})(?:\/(login|quote|reserve))?$/);
+  if(webPath){
+    const [,slug,action]=webPath;
+    const config=publicEventConfig(env);
+    const event=config&&await store.getPublicEvent(slug);
+    if(!event||event.team_registration||!event.registration_open)fail('ثبت‌نام وب در دسترس نیست',404);
+    const session=await webUser(request,env.DB,event.id);
+    if(method==='GET'&&!action)return json({name:event.name,signed_in:Boolean(session),login_url:'https://t.me/'+config.username+'?start=web_'+event.id,form:session?await store.getRegistrationForm(event.id):null});
+    if(method==='POST'&&action==='login'){
+      const token=await exchangeWebRegistrationCode(env.DB,(await body(request,4096)).token,event.id);
+      if(!token)fail('لینک ورود نامعتبر یا منقضی شده است',401);
+      return json({ok:true},200,{'Set-Cookie':webCookie(request,token)});
+    }
+    if(!session)fail('ابتدا از طریق بات وارد شوید',401);
+    if(method==='POST'&&['quote','reserve'].includes(action)){
+      const data=await body(request,8192);
+      const pricing=await store.getEventPricing(session.user_id,event.id,env.FUM_STUDENT_NUMBER_LENGTH,{requirePhone:true});
+      if(pricing.requires_tariff_choice||pricing.requires_student_number)fail('تعرفه و اطلاعات دانشجویی را در بات تکمیل کنید',409);
+      if(pricing.unit_price>0&&!env.VERIFICATION_CHAT)fail('پرداخت این رویداد فعلاً در دسترس نیست',409);
+      if(action==='quote')return json(await store.quoteOrder(session.user_id,event.id,data.quantity,env.FUM_STUDENT_NUMBER_LENGTH));
+      if(typeof data.request_id!=='string'||!/^([a-f0-9-]{36})$/.test(data.request_id)||!data.quote)fail('اطلاعات سفارش نامعتبر است');
+      const result=await store.reserve(session.user_id,event.id,data.quote.quantity,'web:'+session.user_id+':'+data.request_id,
+        {...data.quote,registration_form:data.registration_form},env.FUM_STUDENT_NUMBER_LENGTH);
+      if(result.order.status==='approved')await notifyOrder(result.order,env,store);
+      return json({order_id:result.order.id,status:result.order.status,tickets:result.order.status==='approved'?result.tickets.map(t=>'/ticket/'+t.token):[],bot_url:'https://t.me/'+config.username});
+    }
+    fail('روش درخواست مجاز نیست',405);
+  }
   const posterMatch = path.match(/^\/api\/events\/(\d+)\/poster$/);
   if (posterMatch && method === 'GET') {
     const event = await store.getEvent(Number(posterMatch[1]));
@@ -134,13 +179,113 @@ async function api(request, env, store, url) {
   if (!session) fail('برای ادامه از ربات وارد پنل شوید', 401);
   if (path === '/api/me') {
     return json(session.role === 'owner' || session.role === 'admin'
-      ? { ...session, finance_enabled: isFinanceEnabled(env) }
+      ? { ...session, finance_enabled: isFinanceEnabled(env), event_publication_enabled: Boolean(publicEventConfig(env)) }
       : session);
   }
   if (path === '/api/logout' && method === 'POST') {
     await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash=?').bind(await digest(cookieToken(request))).run();
     return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(request, '', 0) });
   }
+  if (path === '/api/event-team/events' && method === 'GET') {
+    if (session.role === 'owner') return json((await allPages(opts => store.listEvents(opts))).map(({id,name,active}) => ({id,name,active,role:'owner'})));
+    if (session.role === 'event_staff') return json(await store.listAccessibleEvents(session.user_id));
+    fail('دسترسی ندارید',403);
+  }
+  const eventStaffRoute = path.match(/^\/api\/event-team\/(\d+)\/(members|attendance|check-in|registration|export)(?:\/(\d+))?$/);
+  if (eventStaffRoute) {
+    const [,id,action,member] = eventStaffRoute;
+    const owner = session.role === 'owner';
+    const access = owner ? await store.getEventSummary(id) : session.role === 'event_staff' && await store.getEventAccess(id,session.user_id);
+    if (!access) fail('رویداد پیدا نشد',404);
+    const manager = owner || access.role === 'manager';
+    if (action === 'members' && owner) {
+      if (method === 'GET' && !member) return json(await store.listEventAccess(id));
+      if (method === 'POST' && !member) {
+        const data = await body(request);
+        await store.grantEventAccess(id,data.user_id,data.role,data.expires_at,session.user_id);
+        return json({ok:true});
+      }
+      if (method === 'DELETE' && member) {
+        await store.revokeEventAccess(id,member,session.user_id);
+        return json({ok:true});
+      }
+    }
+    if (action === 'check-in' && method === 'POST' && !member) {
+      if (env.CHECKIN_RATE_LIMITER && !(await env.CHECKIN_RATE_LIMITER.limit({key:'admin:'+session.user_id})).success) fail('تعداد درخواست‌ها زیاد است',429);
+      let token = String((await body(request)).token || '').trim();
+      if (token.includes('/ticket/')) token = token.split('/ticket/').at(-1).split(/[?#]/)[0];
+      if (owner && Number((await store.getTicket(token))?.event_id) !== Number(id)) fail('بلیت پیدا نشد',404);
+      const ticket = await store.checkIn(token,session.user_id,owner ? null : Number(id));
+      return json({full_name:ticket.full_name,already_checked_in:ticket.already_checked_in,checked_in_at:ticket.checked_in_at});
+    }
+    if (manager && action === 'registration' && method === 'PATCH' && !member) {
+      const data = await body(request);
+      if (typeof data.active !== 'boolean') fail('وضعیت ثبت‌نام معتبر نیست');
+      const changed = await store.run(`UPDATE events SET active=?,updated_at=unixepoch() WHERE id=? AND archived=0
+        AND (?=1 OR EXISTS(SELECT 1 FROM event_access WHERE event_id=events.id AND user_id=? AND role='manager' AND expires_at>unixepoch()))`,Number(data.active),Number(id),Number(owner),session.user_id);
+      if (!changed.meta.changes) fail('رویداد پیدا نشد',404);
+      await store.audit(session.user_id,'event.registration',id,{active:data.active});
+      return json({ok:true});
+    }
+    if (manager && ['attendance','export'].includes(action) && method === 'GET' && !member) {
+      const tickets = await allPages(opts => store.listTickets({...opts,eventId:id}));
+      const records = tickets.filter(t=>t.order_status==='approved').map(({full_name,checkin_code,checked_in_at})=>({full_name,checkin_code,checked_in_at}));
+      if (action === 'attendance') return json({tickets:records.length,attended:records.filter(t=>t.checked_in_at!=null).length});
+      return download(csv(records,['full_name','checkin_code','checked_in_at']),'attendance.csv','text/csv;charset=utf-8');
+    }
+    fail('دسترسی ندارید',403);
+  }
+  const applicationRoute=path.match(/^\/api\/events\/(\d+)\/applications(?:\/(settings|\d+)(\/document)?)?$/);
+  if(applicationRoute){
+    const [,id,target,file]=applicationRoute;
+    const scoped=session.role==='event_staff';
+    const manager=['owner','admin'].includes(session.role)||(scoped&&(await store.getEventAccess(id,session.user_id))?.role==='manager');
+    if(!manager||!await store.getEventSummary(id))fail('رویداد پیدا نشد',404);
+    if(!target&&method==='GET')return json(await store.listApplications(id,pagination(url)));
+    if(target==='settings'){
+      if(method==='GET')return json(await store.getEventCall(id)||{enabled:0,prompt:'',closes_at:0});
+      if(method==='PATCH'&&!scoped)return json(await store.saveEventCall(id,await body(request),session.user_id));
+    }
+    if(file&&method==='GET'){
+      const row=await store.one('SELECT file_id FROM event_applications WHERE id=? AND event_id=?',Number(target),Number(id));
+      if(!row?.file_id)fail('فایل پیدا نشد',404);
+      return telegramAttachment(env,row.file_id,true);
+    }
+    if(target&&/^\d+$/.test(target)&&!file&&method==='PATCH'){
+      const data=await body(request);
+      return json(await store.reviewApplication(id,target,data.status,data.note,session.user_id,scoped));
+    }
+    fail('دسترسی ندارید',403);
+  }
+  if(path==='/api/gates/events'&&method==='GET'){
+    const rows=session.role==='event_staff'?await store.listAccessibleEvents(session.user_id):await allPages(opts=>store.listEventSummaries(opts));
+    return json(rows.map(({id,name,role})=>({id,name,role:role||session.role})));
+  }
+  const gateRoute=path.match(/^\/api\/gates\/(\d+)\/(manifest|sync|report)$/);
+  if(gateRoute){
+    const [,id,action]=gateRoute;
+    const scoped=session.role==='event_staff';
+    const access=scoped?await store.getEventAccess(id,session.user_id):{role:session.role};
+    if(!access||!await store.getEventSummary(id))fail('رویداد پیدا نشد',404);
+    if(action==='manifest'&&method==='GET'){
+      const entries=(await allPages(opts=>store.listTickets({...opts,eventId:id}))).filter(t=>t.order_status==='approved');
+      const tickets=await Promise.all(entries.map(async t=>({id:t.id,digest:await digest(t.token),checked_in:Boolean(t.checked_in_at)})));
+      return json({event_id:Number(id),expires_at:now()+8*3600,tickets});
+    }
+    if(action==='sync'&&method==='POST'){
+      const data=await body(request,131072);
+      if(!Array.isArray(data.scans)||data.scans.length<1||data.scans.length>100)fail('تعداد اسکن‌ها معتبر نیست');
+      if(env.CHECKIN_RATE_LIMITER&&!(await env.CHECKIN_RATE_LIMITER.limit({key:'gate:'+session.user_id})).success)fail('تعداد درخواست‌ها زیاد است',429);
+      const results=[];
+      for(const scan of data.scans)results.push(await store.recordGateScan(id,session.user_id,scan,scoped));
+      return json(results);
+    }
+    if(action==='report'&&method==='GET'&&['owner','admin','manager'].includes(access.role)){
+      return download(csv(await allPages(opts=>store.listGateScans(id,opts))),'gate-scans.csv','text/csv;charset=utf-8');
+    }
+    fail('دسترسی ندارید',403);
+  }
+  if (session.role === 'event_staff') fail('دسترسی شما محدود به رویدادهای واگذارشده است',403);
   if (path === '/api/check-in' && method === 'POST') {
     if (env.CHECKIN_RATE_LIMITER) {
       const { success } = await env.CHECKIN_RATE_LIMITER.limit({ key: `admin:${session.user_id}` });
@@ -153,9 +298,50 @@ async function api(request, env, store, url) {
       ...(ticket.team_registration ? { team_name: ticket.team_name, team_size: ticket.quantity } : {}) });
   }
   if (session.role === 'checkin') fail('دسترسی شما فقط برای ثبت ورود است', 403);
+  const registrationForm=path.match(/^\/api\/events\/(\d+)\/registration-form(\/export)?$/);
+  if(registrationForm){
+    const [,id,exporting]=registrationForm;
+    if(!await store.getEventSummary(id))fail('رویداد پیدا نشد',404);
+    if(method==='GET' && exporting)return download(csv(await store.listRegistrationAnswers(id),['order_id','full_name','answers_json']),'registration-answers.csv','text/csv;charset=utf-8');
+    if(method==='GET'&&!exporting)return json(await store.getRegistrationForm(id));
+    if(method==='PATCH'&&!exporting)return json(await store.saveRegistrationForm(id,(await body(request)).fields,session.user_id));
+    fail('روش درخواست مجاز نیست',405);
+  }
+  const certificates = path.match(/^\/api\/events\/(\d+)\/certificates(?:\/([0-9a-f]{48}))?$/);
+  if (certificates) {
+    if (session.role !== 'owner') fail('فقط مالک می‌تواند گواهی صادر یا ابطال کند',403);
+    const [,id,token]=certificates;
+    if (!await store.getEventSummary(id)) fail('رویداد پیدا نشد',404);
+    if (method==='GET' && !token) return json(await store.listCertificates(id));
+    if (method==='POST' && !token) return json(await store.issueCertificates(id,session.user_id));
+    if (method==='DELETE' && token) return json(await store.revokeCertificate(id,token,session.user_id));
+    fail('روش درخواست مجاز نیست',405);
+  }
+  const publication = path.match(/^\/api\/events\/(\d+)\/publication$/);
+  if (publication) {
+    if (!publicEventConfig(env)) fail('انتشار صفحهٔ رویداد برای این نمونه تنظیم نشده است', 404);
+    const [, id] = publication;
+    const existing = await store.getEventPublication(id);
+    if (!existing) fail('رویداد پیدا نشد', 404);
+    const response = row => json({
+      published: Boolean(row?.published),
+      summary: row?.summary || '',
+      path: row?.published ? `/event/${row.slug}` : null,
+    });
+    if (method === 'GET') return response(existing);
+    if (method !== 'PATCH') fail('روش درخواست مجاز نیست', 405);
+    const data = await body(request, 8192);
+    if (typeof data?.published !== 'boolean') fail('وضعیت انتشار را مشخص کنید', 400);
+    const saved = data.published ? await store.publishEvent(id, data.summary) : await store.unpublishEvent(id);
+    if (data.published && !saved) fail('برای انتشار، ابتدا ثبت‌نام رویداد را فعال کنید', 409);
+    await store.audit(session.user_id, data.published ? 'event.publish' : 'event.unpublish', id, {});
+    return response(saved);
+  }
   if (path.startsWith('/api/finance/')) {
     if (!isFinanceEnabled(env)) fail('بخش امور مالی فعال نیست', 404);
     const finance = new FinanceStore(env.DB);
+    const refundCancellation=path.match(/^\/api\/finance\/orders\/([a-zA-Z0-9_-]+)\/cancel-refunded$/);
+    if(refundCancellation && method==='POST') return json(await finance.cancelRefundedOrder(refundCancellation[1],session.user_id));
     if (path === '/api/finance/summary' && method === 'GET') return json(await finance.summary(url.searchParams));
     if (path === '/api/finance/entries' && method === 'GET') return json(await finance.listEntries(url.searchParams));
     if (path === '/api/finance/entries' && method === 'POST') {
@@ -204,7 +390,7 @@ async function api(request, env, store, url) {
       if (session.role !== 'owner') fail('فقط مالک می‌تواند پشتیبان کامل مالی تهیه کند', 403);
       await store.audit(session.user_id, 'backup.export_finance', 'database', {});
       return download(
-        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true }),
+        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true, includeEventPublications: true,includeAdvanced:true }),
         `robotics-society-finance-${backupDate()}.json`,
         'application/json',
       );
@@ -356,7 +542,7 @@ async function api(request, env, store, url) {
     const tickets = await store.listTickets({ eventId, offset, limit });
     const route = `/api/print?eventId=${encodeURIComponent(eventId)}&amp;limit=${limit}&amp;offset=`;
     const nav = `<p class="print-help">صفحه از ردیف ${persianNumber(offset + 1)} تا ${persianNumber(offset + tickets.length)}<br>فقط بلیتهای تایید شده چاپ میشوند<br>برای ذخیره PDF یا چاپ از گزینه چاپ مرورگر استفاده کنید<br>${offset > 0 ? `<a href="${route}${Math.max(0, offset - limit)}">صفحه قبل</a> ` : ''}${tickets.length === limit ? `<a href="${route}${offset + limit}">صفحه بعد</a>` : ''}</p>`;
-    return html(page(nav + tickets.filter(t => t.order_status === 'approved').map(t => ticketHTML(t, env, true)).join(''), 'چاپ بلیت'));
+    return brandedTicketPage(nav + tickets.filter(t => t.order_status === 'approved').map(t => ticketHTML(t, env, true)).join(''), 'چاپ بلیت',env);
   }
   if (path === '/api/broadcast' && method === 'GET') return json(await store.listBroadcasts(pagination(url)));
   if (path === '/api/broadcast/users' && method === 'GET') return json(await store.findBroadcastUsers(url.searchParams.get('search') || ''));
@@ -396,7 +582,7 @@ async function api(request, env, store, url) {
   }
   if (path === '/api/backup' && method === 'GET') {
     await store.audit(session.user_id, 'backup.export', 'database', {});
-    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeEventPublications: true,includeAdvanced:true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
   }
   if (path.startsWith('/api/admins')) {
     if (session.role !== 'owner') fail('فقط مالک میتواند دسترسی مدیران را تغییر دهد', 403);
@@ -412,7 +598,7 @@ async function api(request, env, store, url) {
 }
 
 async function route(request, env, ctx) {
-  const url = new URL(request.url), store = new Store(env.DB);
+  const url = new URL(request.url), association=env.ASSOCIATION_NAME?.trim(),store = new Store(env.DB,{associationName:association,supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   if (url.pathname === '/health' && request.method === 'GET') return json({ ok: true, app: 'robotics-society' });
   if (url.pathname === '/telegram' && request.method === 'POST') {
     if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET || !await safeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token'), env.WEBHOOK_SECRET)) return json({ error: 'Forbidden' }, 403);
@@ -426,11 +612,31 @@ async function route(request, env, ctx) {
   }
   if (url.pathname.startsWith('/api/')) return api(request, env, store, url);
   if (request.method !== 'GET' && request.method !== 'HEAD') fail('روش درخواست مجاز نیست', 405);
+  const certificate = url.pathname.match(/^\/certificate\/([0-9a-f]{48})$/);
+  if (certificate) {
+    const row=await store.getCertificate(certificate[1]);
+    const valid=Boolean(row?.valid);
+    const status=row?200:404;
+    const content=valid?`<article class="ticket"><h1>گواهی حضور</h1><p>${esc(row.holder_name)}</p><p>در رویداد «${esc(row.event_name)}» حضور داشته است.</p><p>${esc(row.starts_at ? new Date(row.starts_at).toLocaleDateString('fa-IR',{timeZone:'Asia/Tehran'}) : '')}</p><p>وضعیت استعلام: معتبر</p><p>کد استعلام <bdi>${certificate[1]}</bdi></p></article>`:'<article class="ticket"><h1>گواهی معتبر در دسترس نیست</h1></article>';
+    return html(request.method==='HEAD'?null:page(content,'استعلام گواهی حضور'),status);
+  }
+  const publicEvent = url.pathname.match(/^\/event\/([0-9a-f]{32})(\/calendar\.ics)?$/);
+  if (publicEvent) {
+    const config = publicEventConfig(env);
+    const event = config && await store.getPublicEvent(publicEvent[1]);
+    if (publicEvent[2]) {
+      const calendar = event && eventCalendar(event,new URL('/event/'+publicEvent[1],env.PUBLIC_URL).href);
+      if (!calendar) fail('تقویم پیدا نشد',404);
+      return new Response(request.method==='HEAD'?null:calendar,{headers:{'Content-Type':'text/calendar;charset=utf-8','Content-Disposition':'attachment; filename="event.ics"'}});
+    }
+    if (request.method === 'HEAD') return html(null, event ? 200 : 404);
+    return event ? html(renderPublicEvent({...event,calendar_path:url.pathname+'/calendar.ics',web_path:'/event-web.html?event='+publicEvent[1]}, config)) : html(renderUnavailableEvent(), 404);
+  }
   const ticket = url.pathname.match(/^\/ticket\/([a-f0-9]{64})(\/qr\.svg)?$/);
   if (ticket) {
     const row = await store.getTicket(ticket[1]); if (!row || row.token !== ticket[1]) fail('بلیت پیدا نشد', 404);
     if (ticket[2]) return new Response(qrSvg(`${env.PUBLIC_URL.replace(/\/$/, '')}/ticket/${row.token}`), { headers: { 'Content-Type': 'image/svg+xml;charset=utf-8' } });
-    return html(page(ticketHTML(row, env)));
+    return brandedTicketPage(ticketHTML(row,env),association?'بلیت '+association:undefined,env);
   }
   if (url.pathname === '/') return Response.redirect(new URL('/admin', request.url), 302);
   const assets = ['/admin', '/admin.html', '/admin.js', '/finance.js', '/finance.css', '/jalali.js', '/grid.js', '/typography.css', '/style.css', '/ticket.css', '/logo.png', '/logo-white.svg', '/favicon.ico', '/favicon.png', '/favicon-32x32.png', '/favicon-16x16.png', '/apple-touch-icon.png', '/favicon.svg'];
@@ -443,8 +649,10 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js','/event-applications.html','/event-applications.js','/gate/','/gate.html','/gate.js','/gate-sw.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
+  if(url.pathname==='/gate/')asset.pathname='/gate.html';
+  if(association&&asset.pathname==='/admin.html')return associationPanel(asset,env,association,request.method);
   return env.ASSETS.fetch(new Request(asset, request));
 }
 export async function handleRequest(request, env, ctx = { waitUntil: promise => promise.catch(console.error) }) {

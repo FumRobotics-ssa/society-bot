@@ -52,6 +52,25 @@ FINANCE_FIELDS = {
     "finance_audit": "id actor_id action target_id before_json after_json created_at",
 }
 ALL_WITH_FINANCE_FIELDS = {**ALL_FIELDS, **FINANCE_FIELDS}
+PUBLICATION_FIELDS = {"event_publications": "event_id slug published summary"}
+PRE_ADVANCED_FIELDS = {**ALL_WITH_FINANCE_FIELDS, **PUBLICATION_FIELDS}
+ADVANCED_FIELDS = {
+    "event_access": "event_id user_id role expires_at granted_by",
+    "event_reminders": "event_id user_id sent_for_start",
+    "event_certificates": "event_id user_id token holder_name event_name starts_at issued_at revoked_at",
+    "event_waitlist": "id event_id user_id status offered_until quantity",
+    "event_registration_forms": "event_id revision fields_json",
+    "order_registration_answers": "order_id form_revision answers_json",
+    "event_calls": "event_id enabled closes_at prompt",
+    "event_applications": "id event_id user_id description file_id request_key status reviewed_by reviewed_at review_note",
+    "gate_scans": "id event_id ticket_id actor_id gate observed_at received_at result",
+}
+CURRENT_FIELDS = {**PRE_ADVANCED_FIELDS, **ADVANCED_FIELDS}
+SUPPORTED_TABLE_SETS = (
+    set(BASE_FIELDS), set(HISTORICAL_FIELDS), set(BEFORE_SUPPORT_FIELDS), set(FIELDS),
+    set(ALL_FIELDS), set(ALL_WITH_FINANCE_FIELDS), set(ALL_FIELDS) | set(PUBLICATION_FIELDS), set(PRE_ADVANCED_FIELDS),
+    set(ALL_FIELDS) | set(PUBLICATION_FIELDS) | set(ADVANCED_FIELDS), set(CURRENT_FIELDS),
+)
 OLD_TICKET_FIELDS = set(BASE_FIELDS["tickets"].split()) - {"checkin_code"}
 OLD_EVENT_FIELDS = set(BASE_FIELDS["events"].split()) - {"pricing_mode", "fum_student_price", "poster_url"}
 PRE_POSTER_EVENT_FIELDS = set(BASE_FIELDS["events"].split()) - {"poster_url"}
@@ -70,7 +89,7 @@ def validate_snapshot(snapshot, include_admins=False):
     if set(snapshot) - {"format", "version", "created_at", "tables"}:
         raise ValueError("Unknown top level snapshot fields")
     tables = snapshot.get("tables")
-    if not isinstance(tables, dict) or set(tables) not in (set(BASE_FIELDS), set(HISTORICAL_FIELDS), set(BEFORE_SUPPORT_FIELDS), set(FIELDS), set(ALL_FIELDS), set(ALL_WITH_FINANCE_FIELDS)):
+    if not isinstance(tables, dict) or set(tables) not in SUPPORTED_TABLE_SETS:
         raise ValueError("Snapshot must contain exactly a supported set of backup tables")
     sql = legacy.empty_guard()
     checkin_codes = set()
@@ -81,7 +100,7 @@ def validate_snapshot(snapshot, include_admins=False):
         and re.fullmatch(r"\d{8}", str(row.get("checkin_code", "")))
         and not str(row["checkin_code"]).startswith("0")
     }
-    for table, columns in ALL_WITH_FINANCE_FIELDS.items():
+    for table, columns in CURRENT_FIELDS.items():
         rows = tables.get(table, [])
         if not isinstance(rows, list):
             raise ValueError("Expected a list of rows in table " + table)
@@ -123,6 +142,8 @@ def validate_snapshot(snapshot, include_admins=False):
                     raise ValueError("Restore team orders from an admin/private JSON backup or a full SQL backup")
             if table == "team_registrations" and isinstance(row, dict):
                 row = {**row, "document_prompt_id": None}
+            if table == "event_waitlist" and isinstance(row, dict) and "quantity" not in row:
+                row = {**row, "quantity": 1}
             if table == "tickets" and isinstance(row, dict) and set(row) == OLD_TICKET_FIELDS:
                 row = {**row, "checkin_code": new_checkin_code(reserved_checkin_codes | checkin_codes)}
             elif table == "tickets" and isinstance(row, dict) and set(row) == set(BASE_FIELDS["tickets"].split()):
@@ -139,6 +160,12 @@ def validate_snapshot(snapshot, include_admins=False):
                 checkin_codes.add(row["checkin_code"])
             if table == "admins" and row["role"] not in {"admin", "checkin"}:
                 raise ValueError("Snapshot contains an unsupported administrator role")
+            if table == "event_access" and row["role"] not in {"manager", "checkin"}:
+                raise ValueError("Snapshot contains an unsupported event role")
+            if table == "event_certificates" and not re.fullmatch(r"[0-9a-f]{48}", str(row["token"])):
+                raise ValueError("Snapshot contains an invalid certificate token")
+            if table == "event_waitlist" and row["status"] == "offered":
+                row = {**row, "status": "expired"}
             if table == "users":
                 legacy.positive(row["id"], "user ID")
                 if not isinstance(row["profile_json"], str) or not isinstance(json.loads(row["profile_json"]), dict):
@@ -151,7 +178,7 @@ def validate_snapshot(snapshot, include_admins=False):
                 if row["kind"] not in {"bank", "cash"}:
                     raise ValueError("Invalid finance account kind")
             # Validate excluded admin rows too, then deliberately omit their privileges.
-            if table != "admins" or include_admins:
+            if table not in {"admins", "event_access"} or include_admins:
                 sql.append(legacy.insert(table, {column: row[column] for column in columns.split()}))
     sql.append("DROP TABLE __robotics_empty_guard;")
     text = "\n".join(sql) + "\n"

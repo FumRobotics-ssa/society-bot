@@ -1231,6 +1231,12 @@ export async function openFinanceOrder(orderId, triggerButton = null) {
   if (detail.can_verify_without_ticket) children.push(buildOrderCashForm(detail, 'verify_without_ticket'));
   if (detail.can_match) children.push(buildOrderCashForm(detail, 'match'));
   if (detail.can_refund) children.push(buildRefundForm(detail));
+  if (detail.can_cancel_refunded) children.push(button('لغو بلیت پس از استرداد کامل', async () => {
+    if (!confirm('تمام وجه ثبت و بازپرداخت شده است؟ بلیت‌های این سفارش باطل می‌شوند.')) return;
+    await api('/api/finance/orders/'+encodeURIComponent(detail.order_id)+'/cancel-refunded',{method:'POST',body:{}});
+    $('fin-order-dialog').close();
+    await Promise.all([openFinanceOrder(detail.order_id), loadActiveTab()]);
+  }));
 
   if (detail.refunds?.length) {
     const refBox = el('div', null, 'fin-section-box');

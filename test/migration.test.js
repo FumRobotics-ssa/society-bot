@@ -10,6 +10,42 @@ import { Store } from '../src/store.js';
 import { exportBackup, runBackup } from '../src/backup.js';
 
 const schema = readdirSync(new URL('../migrations/', import.meta.url)).filter(name => name.endsWith('.sql')).sort().map(name => readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8')).join('\n');
+test('advanced private backup restores certificates, form answers, calls and gate records without restoring permissions or sessions',async t=>{
+  const db=createDatabase();db.exec(schema);
+  const restored=createDatabase();restored.exec(schema);
+  const directory=mkdtempSync(join(tmpdir(),'siahe-advanced-restore-'));
+  t.after(()=>{db.close();restored.close();rmSync(directory,{recursive:true,force:true});});
+  const store=new Store(db),event=await store.saveEvent({name:'Recovery',capacity:1});
+  await store.upsertUser({id:1,phone:'09120000000',full_name:'Applicant'});
+  await store.upsertUser({id:2,phone:'09120000001'});
+  const deadline=Math.floor(Date.now()/1000)+3600;
+  await store.grantEventAccess(event.id,2,'checkin',deadline,99);
+  const form=await store.saveRegistrationForm(event.id,[{label:'Reason',type:'text',required:true}],99);
+  const quote=await store.quoteOrder(1,event.id,1);
+  const {order,tickets:[ticket]}=await store.reserve(1,event.id,1,'restore-advanced',{...quote,registration_form:{revision:form.revision,answers:['Answer']}});
+  await store.recordGateScan(event.id,99,{id:crypto.randomUUID(),ticket_id:ticket.id,gate:'Front',observed_at:Math.floor(Date.now()/1000)});
+  await store.issueCertificates(event.id,99);
+  const [cert]=await store.listCertificates(event.id);
+  await store.saveEventCall(event.id,{enabled:true,closes_at:deadline,prompt:'Call'},99);
+  await store.submitApplication(event.id,2,'Application','fixture-pdf','restore-application');
+  await store.joinWaitlist(event.id,2);
+  await store.setEventReminder(event.id,1,true);
+  const backup=await exportBackup({DB:db},{includeEventQuestions:true,includeSupport:true,includeTeams:true,includeFinance:true,includeEventPublications:true,includeAdvanced:true});
+  const tables=JSON.parse(backup).tables;
+  assert.ok(tables.event_access.length&&tables.gate_scans.length&&tables.event_reminders.length);
+  assert.ok(!('web_registration_sessions' in tables)&&!('outbox' in tables));
+  const source=join(directory,'backup.json'),output=join(directory,'restore.sql');writeFileSync(source,backup);
+  const run=spawnSync('python',[fileURLToPath(new URL('../scripts/restore-backup.py',import.meta.url)),source,output],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);
+  restored.exec(readFileSync(output,'utf8'));
+  const fresh=new Store(restored);
+  assert.equal(await fresh.hasEventAccess(2),false);
+  assert.equal((await fresh.getCertificate(cert.token)).valid,1);
+  assert.equal((await fresh.listRegistrationAnswers(event.id))[0].order_id,order.id);
+  assert.equal((await fresh.listApplications(event.id))[0].has_file,1);
+  assert.equal((await fresh.listGateScans(event.id))[0].result,'accepted');
+  assert.equal((await fresh.all('SELECT * FROM event_waitlist')).length,1);
+});
 test('legacy conversion keeps approved ticket and profile without changing source or trusting old roles', () => {
   const dir = mkdtempSync(join(tmpdir(), 'robotics-migration-'));
   const source = join(dir, 'old.sqlite'), output = join(dir, 'new.sql');
@@ -172,7 +208,7 @@ test('daily backup filename has only project name and date', async () => {
   db.close();
 });
 
-test('a private backup restores team rosters, file references and the original single ticket', async t => {
+test('a private backup restores team rosters, public event links and the original ticket', async t => {
   const db = createDatabase(); db.exec(schema);
   const restored = createDatabase(); restored.exec(schema);
   t.after(() => { db.close(); restored.close(); });
@@ -182,6 +218,7 @@ test('a private backup restores team rosters, file references and the original s
   await store.upsertUser({ id: 1, phone: '09123456789', full_name: 'سرپرست' });
   const event = await store.saveEvent({ name: 'مسابقه تیمی', capacity: 6, is_paid: true, price: 15000,
     team_registration: true, registration_closes_at: Math.floor(Date.now() / 1000) + 3600 });
+  const publication = await store.publishEvent(event.id, 'معرفی عمومی رویداد');
   const draft = { id: 'team-draft', name: 'تیم مدار', members_json: '["سرپرست","هم‌تیمی"]', document_file_id: 'technical-file' };
   await store.run(`INSERT INTO team_registrations(id,event_id,captain_id,name,members_json,members_ready,document_file_id,document_name,document_prompt_id)
     VALUES(?,?,1,?,?,1,?,'design.pdf',101)`, draft.id, event.id, draft.name, draft.members_json, draft.document_file_id);
@@ -195,7 +232,9 @@ test('a private backup restores team rosters, file references and the original s
   await runBackup({ DB: db, BACKUP_CHAT: '-100456', S3_BUCKET: 'private', S3_ENDPOINT: 'https://backup.example.test',
     S3_ACCESS_KEY_ID: 'fixture', S3_SECRET_ACCESS_KEY: 'fixture' }, 'team-private-test');
   const telegram = await store.one("SELECT payload FROM outbox WHERE method='sendDocument'");
-  assert.equal('team_registrations' in JSON.parse(JSON.parse(telegram.payload)._documentText).tables, false);
+  const telegramTables = JSON.parse(JSON.parse(telegram.payload)._documentText).tables;
+  assert.equal('team_registrations' in telegramTables, false);
+  assert.equal('event_publications' in telegramTables, false);
   const source = join(directory, 'backup.json'), output = join(directory, 'restore.sql');
   writeFileSync(source, privateBackup);
   const result = spawnSync('python', [fileURLToPath(new URL('../scripts/restore-backup.py', import.meta.url)), source, output], { encoding: 'utf8' });
@@ -209,4 +248,5 @@ test('a private backup restores team rosters, file references and the original s
   assert.equal(saved.tickets.length, 1);
   assert.equal(saved.tickets[0].token, order.tickets[0].token);
   assert.equal(saved.receipt_prompt_id, null);
+  assert.deepEqual(await new Store(restored).getEventPublication(event.id), publication);
 });

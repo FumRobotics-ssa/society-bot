@@ -113,7 +113,7 @@ const mapDbError = (e) => {
 };
 
 export class Store {
-  constructor(db) { this.db = db; }
+  constructor(db,{associationName='',supportContact=''}={}) { this.db = db; this.associationName=associationName;this.supportContact=supportContact|| (associationName?'با مسئول پشتیبانی همین انجمن تماس بگیرید.':SUPPORT_CONTACT); }
   stmt(sql, ...args) { return this.db.prepare(sql).bind(...args); }
   async one(sql, ...args) { return this.stmt(sql, ...args).first(); }
   async all(sql, ...args) { return (await this.stmt(sql, ...args).all()).results || []; }
@@ -432,6 +432,35 @@ export class Store {
     return this.one(`SELECT id,name,active,(${REGISTRATION_OPEN}) AS registration_open FROM events e WHERE id=? AND archived=0`, Number(id));
   }
   async getEvent(id) { return this.one(`${this.eventSelect()} WHERE e.id=?`, Number(id)); }
+  async getEventPublication(id) {
+    return this.one(`SELECT pub.slug,pub.published,pub.summary
+      FROM events e LEFT JOIN event_publications pub ON pub.event_id=e.id
+      WHERE e.id=? AND e.archived=0`, int(id, 'شناسه رویداد'));
+  }
+  async publishEvent(id, summary) {
+    const slug = crypto.randomUUID().replaceAll('-', '');
+    const text = string(summary, 'معرفی عمومی رویداد', 1000);
+    return this.one(`INSERT INTO event_publications(event_id,slug,published,summary)
+      SELECT id,?,1,? FROM events WHERE id=? AND archived=0 AND active=1
+      ON CONFLICT(event_id) DO UPDATE SET published=1,summary=excluded.summary
+      RETURNING slug,published,summary`, slug, text, int(id, 'شناسه رویداد'));
+  }
+  async unpublishEvent(id) {
+    return this.one(`UPDATE event_publications SET published=0 WHERE event_id=?
+      RETURNING slug,published,summary`, int(id, 'شناسه رویداد'));
+  }
+  async getPublicEvent(slug) {
+    return this.one(`SELECT e.id,e.name,e.starts_at,e.ends_at,e.registration_closes_at,
+      e.price,e.is_paid,e.pricing_mode,e.fum_student_price,e.team_registration,e.active,
+      (${REGISTRATION_OPEN}) AS registration_open,
+      e.capacity < (CASE WHEN e.team_registration=1 THEN e.team_min_members ELSE 1 END)
+        + COALESCE((SELECT SUM(quantity) FROM orders WHERE event_id=e.id AND ${OCCUPIED}),0)
+        + COALESCE((SELECT SUM(quantity) FROM event_waitlist WHERE event_id=e.id AND status='offered' AND offered_until>unixepoch()),0) AS full,
+      p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,pub.summary
+      FROM event_publications pub JOIN events e ON e.id=pub.event_id
+      LEFT JOIN places p ON p.id=e.place_id
+      WHERE pub.slug=? AND pub.published=1 AND e.archived=0`, slug);
+  }
   async saveEvent(data, id = null) {
     const old = id ? await this.getEvent(int(id, 'شناسه رویداد')) : null;
     if (id && !old) throw domainError('NOT_FOUND', 'رویداد پیدا نشد');
@@ -443,6 +472,7 @@ export class Store {
     const pendingLimit = v.pending_booking_limit == null || v.pending_booking_limit === ''
       ? null : int(v.pending_booking_limit, 'سقف رزروهای تأییدنشده', capacity);
     const pricingMode = String(v.pricing_mode || 'fixed');
+    if(this.associationName&&pricingMode!=='fixed')throw domainError('INVALID_INPUT','تعرفه عمومی ثابت برای این انجمن قابل تعریف است.');
     if (!['fixed', 'differentiated'].includes(pricingMode)) throw domainError('INVALID_INPUT', 'مدل قیمت‌گذاری معتبر نیست');
     const checkedPrice = value => {
       const amount = Number(value || 0);
@@ -597,6 +627,10 @@ export class Store {
     const existing = await this.one('SELECT id,user_id,event_id,quantity FROM orders WHERE request_key=?', key);
     if (existing) return this.existingReservation(existing, userId, eventId, quantity);
     const team = Number(Boolean(teamDraft));
+    const form=team?{revision:0,fields:[]}:await this.getRegistrationForm(eventId);
+    const response=expectedQuote?.registration_form;
+    if(form.fields.length && (!response || response.revision!==form.revision)) throw domainError('FORM_CHANGED','فرم ثبت‌نام تغییر کرده است. دوباره ثبت‌نام کنید.');
+    const answers=form.fields.map((field,i)=>({...field,answer:this.validateRegistrationAnswer(field,response?.answers?.[i])}));
     const quote = await this.quoteOrder(userId, eventId, quantity, exactStudentNumberLength, Boolean(team));
     if (expectedQuote && (expectedQuote.pricing_group !== quote.pricing_group || Number(expectedQuote.unit_price) !== quote.unit_price || Number(expectedQuote.quantity) !== quantity)) {
       throw domainError('PRICE_CHANGED');
@@ -626,21 +660,24 @@ export class Store {
             SELECT ?,?,u.id,e.id,?,?,?,?,CASE WHEN ?>0 THEN unixepoch()+900 ELSE NULL END,?
             FROM events e,users u WHERE e.id=? AND u.id=? AND ${REGISTRATION_OPEN} AND u.is_deleted=0 AND e.team_registration=? AND ${pricingGuard}
               AND (?=0 OR ${PENDING_SEATS}+?<=${PENDING_LIMIT})
+              AND (?=1 OR COALESCE((SELECT revision FROM event_registration_forms WHERE event_id=e.id),0)=?)
               ${team ? `AND u.phone<>'' AND ? BETWEEN e.team_min_members AND 3 AND EXISTS(
                 SELECT 1 FROM team_registrations WHERE id=? AND captain_id=u.id AND event_id=e.id AND order_id IS NULL
                   AND members_ready=1 AND name<>'' AND name=? AND members_json=? AND document_file_id<>'' AND document_file_id=? AND json_array_length(members_json)=?)` : ''}`,
             id, key, quantity, quote.unit_price, quote.pricing_group,
             quote.unit_price > 0 ? 'reserved' : 'approved', quote.unit_price, team,
-            eventId, userId, team, ...pricingValues, quote.unit_price, quantity,
+            eventId, userId, team, ...pricingValues, quote.unit_price, quantity, team,form.revision,
             ...(team ? [quantity, teamDraft.id, teamDraft.name, teamDraft.members_json, teamDraft.document_file_id, quantity] : [])),
           ...(team ? [this.stmt(`UPDATE team_registrations SET order_id=?,document_prompt_id=NULL,updated_at=unixepoch()
             WHERE id=? AND changes()>0`, id, teamDraft.id)] : []),
           this.stmt(`INSERT INTO tickets(id,token,checkin_code,order_id)
             SELECT json_extract(value,'$.id'),json_extract(value,'$.token'),json_extract(value,'$.checkin_code'),? FROM json_each(?)
             WHERE EXISTS(SELECT 1 FROM orders WHERE id=?)`, id, JSON.stringify(tickets), id),
+          ...(answers.length?[this.stmt('INSERT INTO order_registration_answers(order_id,form_revision,answers_json) SELECT id,?,? FROM orders WHERE id=?',form.revision,JSON.stringify(answers),id)]:[]),
         ]);
         if (Number(results[0]?.meta?.changes) !== 1) {
           const event = await this.getEvent(eventId);
+          if(!team && (await this.getRegistrationForm(eventId)).revision!==form.revision) throw domainError('FORM_CHANGED','فرم ثبت‌نام تغییر کرده است. دوباره ثبت‌نام کنید.');
           if (!event?.registration_open) throw domainError('EVENT_INACTIVE', 'این رویداد موجود نیست یا ثبت‌نام آن متوقف شده است');
           if (quote.unit_price > 0) {
             const pending = await this.one(`SELECT ${PENDING_SEATS}+?>${PENDING_LIMIT} AS is_full FROM events e WHERE e.id=?`, quantity, eventId);
@@ -795,11 +832,16 @@ export class Store {
     }
     return this.one(`${this.ticketSelect()} WHERE t.legacy_code=? LIMIT 1`, input);
   }
-  async checkIn(tokenOrId, actorId) {
+  async checkIn(tokenOrId, actorId, scopedEventId = null) {
     const ticket = await this.getTicket(tokenOrId);
-    if (!ticket) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
+    if (!ticket || (scopedEventId !== null && Number(ticket.event_id) !== Number(scopedEventId))) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
+    if (scopedEventId !== null && !await this.getEventAccess(scopedEventId, actorId)) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
     const r = await this.run(`UPDATE tickets SET checked_in_at=unixepoch(),checked_in_by=? WHERE id=? AND checked_in_at IS NULL
-      AND EXISTS(SELECT 1 FROM orders WHERE id=tickets.order_id AND status='approved')`, Number(actorId), ticket.id);
+      AND EXISTS(SELECT 1 FROM orders WHERE id=tickets.order_id AND status='approved')
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM event_access a JOIN events e ON e.id=a.event_id
+        WHERE a.event_id=? AND a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0))`,
+      Number(actorId), ticket.id, scopedEventId, scopedEventId, Number(actorId));
+    if (scopedEventId !== null && !await this.getEventAccess(scopedEventId, actorId)) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
     const current = await this.getTicket(ticket.id);
     if (current.order_status !== 'approved') throw domainError('INVALID_TICKET', 'این بلیت تایید نشده یا لغو شده است');
     if (r.meta.changes) await this.audit(actorId, 'checkin', ticket.id, {});
@@ -820,7 +862,7 @@ export class Store {
   }
   async expireOrders() {
     const cutoff = Math.floor(Date.now() / 1000);
-    const notice = `⏳ مهلت ارسال رسید برای «%s» تمام شد و جای رزروشده آزاد شد.\n\nاگر مبلغ را واریز کرده‌اید، «پیگیری پرداخت» را بزنید. در صورت اختلال ربات، ${SUPPORT_CONTACT}\n\nاگر هنوز پرداخت نکرده‌اید، می‌توانید از «رویدادها» دوباره برای ثبت‌نام اقدام کنید.`;
+    const notice = `⏳ مهلت ارسال رسید برای «%s» تمام شد و جای رزروشده آزاد شد.\n\nاگر مبلغ را واریز کرده‌اید، «پیگیری پرداخت» را بزنید. در صورت اختلال ربات، ${this.supportContact.replaceAll('%','%%')}\n\nاگر هنوز پرداخت نکرده‌اید، می‌توانید از «رویدادها» دوباره برای ثبت‌نام اقدام کنید.`;
     const [, expired] = await this.db.batch([
       this.stmt(`INSERT INTO outbox(id,method,payload,dedupe_key)
         SELECT 'receipt-expired:' || o.id,'sendMessage',json_object('chat_id',o.user_id,'text',printf(?,e.name),
@@ -928,6 +970,221 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async recordGateScan(eventId,actorId,data,scoped=false){
+    if(!data||typeof data!=='object')throw domainError('INVALID_INPUT','اسکن نامعتبر است.');
+    const event=Number(eventId),actor=Number(actorId),id=string(data.id,'شناسه اسکن',36,true),ticket=string(data.ticket_id,'شناسه بلیت',100,true),gate=string(data.gate,'نام ورودی',60,true);
+    if(!/^[a-f0-9-]{36}$/.test(id)||!Number.isSafeInteger(data.observed_at)||data.observed_at<Date.now()/1000-86400||data.observed_at>Date.now()/1000+300)throw domainError('INVALID_INPUT','زمان یا شناسه اسکن معتبر نیست.');
+    const at=data.observed_at;
+    await this.db.batch([
+      this.stmt(`UPDATE tickets SET checked_in_at=unixepoch(),checked_in_by=? WHERE id=? AND checked_in_at IS NULL
+        AND EXISTS(SELECT 1 FROM orders o JOIN events e ON e.id=o.event_id WHERE o.id=tickets.order_id AND o.event_id=? AND o.status='approved' AND e.archived=0)
+        AND NOT EXISTS(SELECT 1 FROM gate_scans WHERE id=?)
+        AND (?=0 OR EXISTS(SELECT 1 FROM event_access WHERE event_id=? AND user_id=? AND expires_at>unixepoch()))`,actor,ticket,event,id,Number(scoped),event,actor),
+      this.stmt(`INSERT OR IGNORE INTO gate_scans(id,event_id,ticket_id,actor_id,gate,observed_at,result)
+        SELECT ?,o.event_id,t.id,?,?,?,CASE WHEN changes()>0 THEN 'accepted' WHEN o.status='approved' AND t.checked_in_at IS NOT NULL THEN 'duplicate' ELSE 'invalid' END
+        FROM tickets t JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id
+        WHERE t.id=? AND o.event_id=? AND e.archived=0 AND (?=0 OR EXISTS(SELECT 1 FROM event_access WHERE event_id=? AND user_id=? AND expires_at>unixepoch()))`,id,actor,gate,at,ticket,event,Number(scoped),event,actor),
+    ]);
+    const row=await this.one('SELECT * FROM gate_scans WHERE id=?',id);
+    if(!row)return {id,result:'invalid'};
+    if(row.actor_id!==actor||row.event_id!==event||row.ticket_id!==ticket||row.gate!==gate||row.observed_at!==at)throw domainError('IDEMPOTENCY_CONFLICT','شناسه اسکن قبلاً استفاده شده است.');
+    return {id,result:row.result};
+  }
+  async listGateScans(eventId,{limit=100,offset=0}={}){
+    return this.all('SELECT id,ticket_id,gate,observed_at,received_at,result FROM gate_scans WHERE event_id=? ORDER BY received_at DESC,id LIMIT ? OFFSET ?',Number(eventId),...paging(limit,offset));
+  }
+  async getEventCall(eventId){
+    return this.one('SELECT * FROM event_calls WHERE event_id=?',Number(eventId));
+  }
+  async saveEventCall(eventId,data,actorId){
+    if(typeof data.enabled!=='boolean'||!Number.isSafeInteger(data.closes_at)||data.closes_at<=0||
+      (data.enabled&&data.closes_at<=Date.now()/1000))throw domainError('INVALID_INPUT','مهلت فراخوان معتبر نیست.');
+    if(!await this.getEventSummary(eventId))throw domainError('NOT_FOUND','رویداد پیدا نشد');
+    await this.run('INSERT INTO event_calls(event_id,enabled,closes_at,prompt) VALUES(?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET enabled=excluded.enabled,closes_at=excluded.closes_at,prompt=excluded.prompt',Number(eventId),Number(data.enabled),data.closes_at,string(data.prompt,'متن فراخوان',1000,true));
+    await this.audit(actorId,'event.call.update',eventId);
+    return this.getEventCall(eventId);
+  }
+  async submitApplication(eventId,userId,description,fileId,key){
+    const text=string(description,'شرح پرونده',2000,true);
+    const file=fileId?string(fileId,'شناسه فایل',512,true):null;
+    await this.run(`INSERT OR IGNORE INTO event_applications(event_id,user_id,description,file_id,request_key)
+      SELECT e.id,u.id,?,?,? FROM events e JOIN event_calls c ON c.event_id=e.id JOIN users u ON u.id=?
+      WHERE e.id=? AND e.archived=0 AND c.enabled=1 AND c.closes_at>unixepoch() AND u.is_deleted=0 AND u.phone<>''`,text,file,key,userId,eventId);
+    const row=await this.one('SELECT id,status FROM event_applications WHERE event_id=? AND user_id=?',Number(eventId),Number(userId));
+    if(!row)throw domainError('INVALID_INPUT','مهلت فراخوان گذشته است یا حساب معتبر نیست.');
+    return row;
+  }
+  async userApplications(userId){
+    return this.all('SELECT a.id,e.name,a.status,a.review_note FROM event_applications a JOIN events e ON e.id=a.event_id WHERE a.user_id=? ORDER BY a.id DESC LIMIT 50',Number(userId));
+  }
+  async listApplications(eventId,{limit=100,offset=0}={}){
+    return this.all(`SELECT a.id,a.user_id,${USER_FULL_NAME} AS full_name,a.description,a.file_id IS NOT NULL AS has_file,a.status,a.review_note
+      FROM event_applications a JOIN users u ON u.id=a.user_id WHERE a.event_id=? ORDER BY a.id DESC LIMIT ? OFFSET ?`,Number(eventId),...paging(limit,offset));
+  }
+  async reviewApplication(eventId,applicationId,decision,note,actorId,scoped=false){
+    if(!['accepted','rejected'].includes(decision))throw domainError('INVALID_INPUT','وضعیت بررسی معتبر نیست.');
+    const text=string(note,'نظر بررسی',1000);
+    const [changed]=await this.db.batch([
+      this.stmt(`UPDATE event_applications SET status=?,review_note=?,reviewed_by=?,reviewed_at=unixepoch()
+        WHERE id=? AND event_id=? AND status='submitted' AND (?=0 OR EXISTS(SELECT 1 FROM event_access a
+          WHERE a.event_id=event_applications.event_id AND a.user_id=? AND a.role='manager' AND a.expires_at>unixepoch()))`,decision,text,actorId,Number(applicationId),Number(eventId),Number(scoped),actorId),
+      this.stmt(`INSERT INTO audit_log(actor_id,action,target,details_json) SELECT ?,'application.review',?,? WHERE changes()>0`,actorId,String(applicationId),JSON.stringify({event_id:Number(eventId),decision})),
+      this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',user_id,'text','نتیجه پرونده فراخوان: '||CASE status WHEN 'accepted' THEN 'پذیرفته شد' ELSE 'رد شد' END||char(10)||review_note),'application-review:'||id
+        FROM event_applications a WHERE a.id=? AND a.event_id=? AND a.reviewed_by=? AND a.status=? AND changes()>0 AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.is_deleted=0)`,Number(applicationId),Number(eventId),actorId,decision),
+    ]);
+    if(!changed.meta.changes)throw domainError('INVALID_INPUT','پرونده قبلاً بررسی شده یا در دسترس نیست.');
+    return {ok:true};
+  }
+  async getRegistrationForm(eventId) {
+    const row=await this.one('SELECT revision,fields_json FROM event_registration_forms WHERE event_id=?',Number(eventId));
+    return row?{revision:row.revision,fields:JSON.parse(row.fields_json)}:{revision:0,fields:[]};
+  }
+  async saveRegistrationForm(eventId,fields,actorId) {
+    const event=await this.getEvent(eventId);
+    if(!event||event.archived||event.team_registration)throw domainError('INVALID_INPUT','فرم فقط برای رویداد فردی موجود قابل تعریف است.');
+    if(!Array.isArray(fields)||fields.length>5)throw domainError('INVALID_INPUT','حداکثر پنج پرسش مجاز است.');
+    const clean=fields.map(field=>{
+      if(!['text','number','yesno'].includes(field?.type)||typeof field.required!=='boolean')throw domainError('INVALID_INPUT','نوع پرسش معتبر نیست.');
+      return {label:string(field.label,'عنوان پرسش',140,true),type:field.type,required:field.required};
+    });
+    await this.run('INSERT INTO event_registration_forms(event_id,fields_json) VALUES(?,?) ON CONFLICT(event_id) DO UPDATE SET revision=revision+1,fields_json=excluded.fields_json',Number(eventId),JSON.stringify(clean));
+    await this.audit(actorId,'event.form.update',eventId,{count:clean.length});
+    return this.getRegistrationForm(eventId);
+  }
+  validateRegistrationAnswer(field,answer) {
+    const value=typeof answer==='string'?answer.trim():'';
+    if(!value && !field.required)return '';
+    if(!value || value.length>200 || (field.type==='number'&&!/^\d{1,12}$/.test(normalizeDigits(value))) ||
+      (field.type==='yesno'&&!['بله','خیر'].includes(value))) throw domainError('INVALID_INPUT','پاسخ پرسش معتبر نیست.');
+    return field.type==='number'?normalizeDigits(value):value;
+  }
+  async listRegistrationAnswers(eventId) {
+    return this.all(`SELECT o.id AS order_id,${USER_FULL_NAME} AS full_name,a.answers_json FROM order_registration_answers a
+      JOIN orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE o.event_id=? AND o.status='approved' ORDER BY o.created_at`,Number(eventId));
+  }
+  async joinWaitlist(eventId,userId,quantity=1,allowPaid=false) {
+    const id=int(eventId,'شناسه رویداد');
+    quantity=int(quantity,'تعداد',100);
+    const existing=await this.one("SELECT id FROM event_waitlist WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",id,userId);
+    if(existing)return {joined:true,duplicate:true};
+    const r=await this.run(`INSERT OR IGNORE INTO event_waitlist(event_id,user_id,quantity)
+      SELECT e.id,u.id,? FROM events e JOIN users u ON u.id=? WHERE e.id=? AND ${REGISTRATION_OPEN}
+        AND (?=1 OR e.is_paid=0) AND u.is_deleted=0 AND u.phone<>''
+        AND ((e.team_registration=0 AND ?<=e.max_per_user) OR (e.team_registration=1 AND ? BETWEEN e.team_min_members AND 3))
+        AND NOT EXISTS(SELECT 1 FROM orders WHERE event_id=e.id AND user_id=u.id AND ${OCCUPIED})
+        AND e.capacity<?+(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})+
+          (SELECT COALESCE(SUM(quantity),0) FROM event_waitlist WHERE event_id=e.id AND status='offered' AND offered_until>unixepoch())`,quantity,userId,id,Number(allowPaid),quantity,quantity,quantity);
+    return {joined:Boolean(r.meta.changes)};
+  }
+  async leaveWaitlist(eventId,userId) {
+    await this.run("UPDATE event_waitlist SET status='withdrawn' WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",Number(eventId),Number(userId));
+  }
+  async otherWaitlistHold(eventId,userId) {
+    return Number((await this.one("SELECT COALESCE(SUM(quantity),0) AS count FROM event_waitlist WHERE event_id=? AND user_id<>? AND status='offered' AND offered_until>unixepoch()",Number(eventId),Number(userId))).count);
+  }
+  async offerWaitlist(allowPaid=false) {
+    await this.db.batch([
+      this.stmt(`UPDATE event_waitlist SET status='expired' WHERE status='offered' AND offered_until<=unixepoch()`),
+      this.stmt(`UPDATE event_waitlist SET status='withdrawn' WHERE status IN ('waiting','offered') AND EXISTS(
+        SELECT 1 FROM events e WHERE e.id=event_waitlist.event_id AND (e.archived=1 OR
+          (e.team_registration=0 AND event_waitlist.quantity>e.max_per_user) OR (e.team_registration=1 AND event_waitlist.quantity NOT BETWEEN e.team_min_members AND 3)))`),
+      this.stmt(`UPDATE event_waitlist SET status='offered',offered_until=unixepoch()+900
+        WHERE id IN (SELECT MIN(w.id) FROM event_waitlist w JOIN events e ON e.id=w.event_id JOIN users u ON u.id=w.user_id
+          WHERE w.status='waiting' AND u.is_deleted=0 AND ${REGISTRATION_OPEN}
+           AND (?=1 OR e.is_paid=0)
+           AND NOT EXISTS(SELECT 1 FROM event_waitlist a WHERE a.event_id=e.id AND a.status='offered')
+           AND e.capacity>=w.quantity+(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})
+           AND NOT EXISTS(SELECT 1 FROM orders WHERE event_id=e.id AND user_id=w.user_id AND ${OCCUPIED})
+          GROUP BY e.id)`,Number(allowPaid)),
+      this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',w.user_id,'text',w.quantity||' جای خالی برای رویداد «'||e.name||'» تا ۱۵ دقیقه برای شما نگه داشته شد. برای ثبت‌نام: /start getTicket_'||e.id),
+        'waitlist:'||w.id FROM event_waitlist w JOIN events e ON e.id=w.event_id WHERE w.status='offered' AND w.offered_until>unixepoch()`),
+    ]);
+  }
+  async issueCertificates(eventId,actorId) {
+    const id=int(eventId,'شناسه رویداد');
+    const result=await this.run(`INSERT OR IGNORE INTO event_certificates(event_id,user_id,token,holder_name,event_name,starts_at)
+      SELECT e.id,u.id,lower(hex(randomblob(24))),${USER_FULL_NAME},e.name,e.starts_at
+      FROM events e JOIN orders o ON o.event_id=e.id JOIN users u ON u.id=o.user_id
+      WHERE e.id=? AND e.archived=0 AND o.status='approved' AND o.team_registration=0 AND u.is_deleted=0 AND ${USER_FULL_NAME}<>''
+      AND EXISTS(SELECT 1 FROM tickets t WHERE t.order_id=o.id AND t.checked_in_at IS NOT NULL)`,id);
+    await this.audit(actorId,'certificate.issue',id,{count:result.meta.changes});
+    return {issued:result.meta.changes};
+  }
+  async listCertificates(eventId) {
+    return this.all('SELECT token,holder_name,event_name,starts_at,issued_at,revoked_at FROM event_certificates WHERE event_id=? ORDER BY holder_name,token',Number(eventId));
+  }
+  async listUserCertificates(userId) {
+    return this.all('SELECT token,event_name FROM event_certificates WHERE user_id=? AND revoked_at IS NULL ORDER BY issued_at DESC LIMIT 50',Number(userId));
+  }
+  async revokeCertificate(eventId,token,actorId) {
+    const changed=await this.run('UPDATE event_certificates SET revoked_at=unixepoch() WHERE event_id=? AND token=? AND revoked_at IS NULL',Number(eventId),token);
+    if(changed.meta.changes) await this.audit(actorId,'certificate.revoke',eventId,{token});
+    return {revoked:Boolean(changed.meta.changes)};
+  }
+  async getCertificate(token) {
+    return this.one(`SELECT c.holder_name,c.event_name,c.starts_at,c.issued_at,
+      (c.revoked_at IS NULL AND u.is_deleted=0 AND EXISTS(SELECT 1 FROM orders o JOIN tickets t ON t.order_id=o.id
+        WHERE o.user_id=c.user_id AND o.event_id=c.event_id AND o.status='approved' AND o.team_registration=0 AND t.checked_in_at IS NOT NULL)) AS valid
+      FROM event_certificates c JOIN users u ON u.id=c.user_id WHERE c.token=?`,token);
+  }
+  async setEventReminder(eventId,userId,enabled) {
+    const id=int(eventId,'شناسه رویداد');
+    if (!enabled) {
+      await this.db.batch([
+        this.stmt('DELETE FROM event_reminders WHERE event_id=? AND user_id=?',id,userId),
+        this.stmt("DELETE FROM outbox WHERE status='pending' AND dedupe_key LIKE ?",'reminder:'+id+':'+userId+':%'),
+      ]);
+      return true;
+    }
+    const result=await this.run(`INSERT OR IGNORE INTO event_reminders(event_id,user_id)
+      SELECT e.id,? FROM events e WHERE e.id=? AND e.archived=0 AND EXISTS(
+        SELECT 1 FROM orders WHERE event_id=e.id AND user_id=? AND status='approved')`,userId,id,userId);
+    return Boolean(result.meta.changes || await this.one('SELECT 1 FROM event_reminders WHERE event_id=? AND user_id=?',id,userId));
+  }
+  async queueEventReminders(at) {
+    await this.db.batch([
+      this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',r.user_id,'text','یادآوری رویداد «'||e.name||'» تا کمتر از ۲۴ ساعت دیگر برگزار می‌شود. برای جزئیات به بلیت‌های من مراجعه کنید. /unremind '||e.id),
+        'reminder:'||e.id||':'||r.user_id||':'||e.starts_at
+        FROM event_reminders r JOIN events e ON e.id=r.event_id JOIN users u ON u.id=r.user_id
+        WHERE e.archived=0 AND u.is_deleted=0 AND unixepoch(e.starts_at)>? AND unixepoch(e.starts_at)<=?
+          AND COALESCE(r.sent_for_start,'')<>e.starts_at AND EXISTS(SELECT 1 FROM orders o WHERE o.event_id=e.id AND o.user_id=r.user_id AND o.status='approved')`,at,at+86400),
+      this.stmt(`UPDATE event_reminders SET sent_for_start=(SELECT starts_at FROM events WHERE id=event_id)
+        WHERE EXISTS(SELECT 1 FROM events e JOIN outbox o ON o.dedupe_key='reminder:'||e.id||':'||event_reminders.user_id||':'||e.starts_at
+          WHERE e.id=event_reminders.event_id)`),
+    ]);
+  }
+  async hasEventAccess(userId) {
+    return Boolean(await this.one('SELECT 1 FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0 LIMIT 1', Number(userId)));
+  }
+  async getEventAccess(eventId, userId) {
+    return this.one('SELECT a.role FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.event_id=? AND a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0', Number(eventId), Number(userId));
+  }
+  async listAccessibleEvents(userId) {
+    return this.all('SELECT e.id,e.name,e.active,a.role,a.expires_at FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0 ORDER BY e.id DESC', Number(userId));
+  }
+  async listEventAccess(eventId) {
+    return this.all('SELECT user_id,role,expires_at FROM event_access WHERE event_id=? ORDER BY user_id', Number(eventId));
+  }
+  async grantEventAccess(eventId, userId, role, expiresAt, actorId) {
+    const id = int(eventId, 'شناسه رویداد'), user = int(userId, 'شناسه کاربر');
+    const expiry = int(expiresAt, 'مهلت دسترسی');
+    if (!['manager','checkin'].includes(role) || expiry <= Date.now()/1000 || expiry > Date.now()/1000+366*86400)
+      throw domainError('INVALID_INPUT', 'نقش یا مهلت دسترسی معتبر نیست');
+    if (!await this.getEventSummary(id)) throw domainError('NOT_FOUND', 'رویداد پیدا نشد');
+    await this.db.batch([
+      this.stmt('INSERT INTO event_access(event_id,user_id,role,expires_at,granted_by) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,granted_by=excluded.granted_by',id,user,role,expiry,actorId),
+      this.stmt('INSERT INTO audit_log(actor_id,action,target,details_json) VALUES(?,?,?,?)',actorId,'event.access.grant',String(id),JSON.stringify({user_id:user,role,expires_at:expiry})),
+    ]);
+  }
+  async revokeEventAccess(eventId,userId,actorId) {
+    await this.db.batch([
+      this.stmt('DELETE FROM event_access WHERE event_id=? AND user_id=?',Number(eventId),Number(userId)),
+      this.stmt('INSERT INTO audit_log(actor_id,action,target,details_json) VALUES(?,?,?,?)',actorId,'event.access.revoke',String(eventId),JSON.stringify({user_id:Number(userId)})),
+    ]);
+  }
   async listTelegramAbuseBlocks({ limit = 50, offset = 0 } = {}) {
     return this.all(`SELECT stream_key,username,message_count,repeated_count,blocked_at
       FROM telegram_abuse_blocks WHERE unblocked_at IS NULL

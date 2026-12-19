@@ -8,12 +8,14 @@ export function backupDate(at = new Date()) {
   return `${date.year}-${date.month}-${date.day}`;
 }
 
-async function backupSnapshot(env, { includeEventQuestions = false, includeSupport = false, includeTeams = false, includeFinance = false }) {
+async function backupSnapshot(env, { includeEventQuestions = false, includeSupport = false, includeTeams = false, includeFinance = false, includeEventPublications = false, includeAdvanced = false }) {
   const tables = ['users', 'places', 'events', 'orders', 'tickets', 'legacy_events', 'legacy_event_participants', 'admins', 'audit_log'];
   if (includeEventQuestions) tables.push('event_question_settings', 'event_questions');
   if (includeSupport) tables.push('support_tickets', 'support_messages');
   if (includeTeams) tables.push('team_registrations');
   if (includeFinance) tables.push('finance_accounts', 'finance_order_cash', 'finance_entries', 'finance_event_outcomes', 'finance_audit');
+  if (includeEventPublications) tables.push('event_publications');
+  if(includeAdvanced) tables.push('event_access','event_reminders','event_certificates','event_waitlist','event_registration_forms','order_registration_answers','event_calls','event_applications','gate_scans');
   const result = await env.DB.batch(tables.map(table => env.DB.prepare(`SELECT * FROM ${table} LIMIT 10001`)));
   const data = {};
   tables.forEach((table, i) => {
@@ -64,7 +66,11 @@ export async function putS3(env, key, content) {
 }
 export async function runBackup(env, key, at = new Date()) {
   const includePrivate = Boolean(env.S3_BUCKET);
-  const snapshot = await backupSnapshot(env, { includeEventQuestions: includePrivate, includeSupport: includePrivate, includeTeams: includePrivate, includeFinance: includePrivate });
+  const snapshot = await backupSnapshot(env, {
+    includeEventQuestions: includePrivate, includeSupport: includePrivate, includeTeams: includePrivate,
+    includeFinance: includePrivate, includeEventPublications: includePrivate,
+    includeAdvanced: includePrivate,
+  });
   const filename = `robotics-society-${backupDate(at)}.json`;
   if (env.S3_BUCKET) {
     for (const field of ['S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY']) if (!env[field]) throw new Error(`Missing ${field}`);
@@ -74,10 +80,12 @@ export async function runBackup(env, key, at = new Date()) {
     const {
       event_questions, event_question_settings, support_tickets, support_messages, team_registrations,
       finance_accounts, finance_order_cash, finance_entries, finance_event_outcomes, finance_audit,
+      event_publications,
+      event_access,event_reminders,event_certificates,event_waitlist,event_registration_forms,order_registration_answers,event_calls,event_applications,gate_scans,
       ...tables
     } = snapshot.tables;
     await new Store(env.DB).enqueue('sendDocument', { chat_id: env.BACKUP_CHAT,
-      _documentText: serializeBackup({ ...snapshot, tables }), filename, caption: 'نسخه پشتیبان محرمانه انجمن علمی رباتیک'
+      _documentText: serializeBackup({ ...snapshot, tables }), filename, caption: 'نسخه پشتیبان محرمانه '+(env.ASSOCIATION_NAME||'انجمن علمی رباتیک')
     }, `backup-file:${key}`);
   }
 }

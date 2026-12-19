@@ -5,6 +5,7 @@ import { formatEventSchedule } from '../public/jalali.js';
 import { telegramFetch } from './telegram-api.js';
 import { telegramReceipt } from './telegram-ingress.js';
 import { teamBot } from './team-bot.js';
+import { createWebRegistrationCode } from './web-registration.js';
 
 const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
 const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
@@ -29,6 +30,10 @@ const STUDENT_RATE_NOTE = 'این تعرفه بر اساس اطلاعات خود
 const PAYMENT_INSTRUCTIONS = 'اطلاعات واریز در توضیحات رویداد آمده است.';
 const UNKNOWN_COMMAND = 'این دستور موجود نیست یا اجازه اجرای آن را ندارید';
 const BOT_USERNAME_CACHE_MS = 60 * 60 * 1000;
+
+export function eventRegistrationLink(username, id) {
+  return `https://t.me/${username}?start=${EVENT_LINK_PREFIX}${id}`;
+}
 
 let botIdentity;
 async function botUsername(env) {
@@ -173,6 +178,7 @@ export async function notifyOrder(order, env, store, key = `order:${order.id}`, 
         `🎫 نام رویداد: ${order.event_name || 'رویداد'}\n${approvedMessage}`,
         orderText(order, false),
         'برای دیدن بلیت و کد QR، دکمهٔ بلیت را بزنید.',
+        order.event_id && `برای فعال کردن یادآوری: /remind ${order.event_id}\nبرای لغو: /unremind ${order.event_id}`,
       ),
       reply_markup: { inline_keyboard: ticketButtons }
     }, `${key}:approved:${start}`);
@@ -190,15 +196,16 @@ export async function handleUpdate(update, env, store) {
   const role = await roleOf(from.id, env, store);
   const isAdmin = role === 'admin' || role === 'owner';
   const isChecker = isAdmin || role === 'checkin';
+  const eventStaff = !isChecker && await store.hasEventAccess(from.id);
   const send = (text, markup = undefined, tag = 'reply', chatId = chat.id) => store.enqueue('sendMessage', { chat_id: chatId, text: String(text).slice(0, MESSAGE_LIMIT), ...(markup ? { reply_markup: markup } : {}) }, `${updateKey}:${tag}`);
   const sendPhoto = (source, caption, markup, options = {}) => store.enqueue('sendPhoto', {
     chat_id: chat.id, ...source, caption, ...(markup ? { reply_markup: markup } : {}), ...options,
   }, `${updateKey}:photo`);
   const answer = (text = '') => callback && store.enqueue('answerCallbackQuery', { callback_query_id: callback.id, text: text.slice(0, 190) }, `${updateKey}:answer`);
   const panel = async () => {
-    if (!isChecker || chat.type !== 'private') return send('🔒 پنل فقط برای افراد مجاز و از گفت‌وگوی خصوصی ربات در دسترس است.');
+    if ((!isChecker && !eventStaff) || chat.type !== 'private') return send('🔒 پنل فقط برای افراد مجاز و از گفت‌وگوی خصوصی ربات در دسترس است.');
     const token = await createLoginCode(store.db, from.id);
-    await send('🔐 ورود به پنل\n\nاین لینک اختصاصی است و مدت کوتاهی اعتبار دارد. آن را برای کسی نفرستید.', { inline_keyboard: [[{ text: 'ورود به پنل مدیریت', url: link(env, `/admin#login=${token}`) }]] });
+    await send('🔐 ورود به پنل\n\nاین لینک اختصاصی است و مدت کوتاهی اعتبار دارد. آن را برای کسی نفرستید.', { inline_keyboard: [[{ text: 'ورود به پنل مدیریت', url: link(env, `${eventStaff ? '/event-team.html' : '/admin'}#login=${token}`) }]] });
   };
   const financePanel = async () => {
     if (chat.type !== 'private') return send('این دستور را در گفت‌وگوی خصوصی با ربات بفرستید.');
@@ -241,7 +248,7 @@ export async function handleUpdate(update, env, store) {
     const event = await store.getEventSummary(positive(eventId));
     if (!event) return send('رویداد پیدا نشد یا بایگانی شده است', MENU);
     const username = await botUsername(env);
-    const url = `https://t.me/${username}?start=${EVENT_LINK_PREFIX}${event.id}`;
+    const url = eventRegistrationLink(username, event.id);
     const status = event.registration_open ? '' : 'پس از باز شدن ثبت‌نام، همین لینک کار می‌کند.';
     return send(paragraphs(`🔗 لینک ثبت‌نام «${event.name}»`, url, status), {
       inline_keyboard: [[{ text: 'کپی لینک ثبت‌نام', copy_text: { text: url } }]],
@@ -294,6 +301,9 @@ export async function handleUpdate(update, env, store) {
       throw error;
     }
     const { event } = pricing;
+    if (event.remaining-await store.otherWaitlistHold(event.id,from.id)<(event.team_registration?event.team_min_members:1) && (!event.is_paid||env.VERIFICATION_CHAT) && !pricing.account_required) {
+      return sendEventDetails(event,`ظرفیت تکمیل است. برای ورود به فهرست انتظار: /waitlist ${event.id} ${event.team_registration?event.team_min_members:1}\nبرای انصراف: /unwaitlist ${event.id}`,MENU);
+    }
     if (pricing.account_required) {
       if (!begin) return sendEventDetails(event, '', { inline_keyboard: [[{ text: 'ثبت‌نام', callback_data: `register:${id}` }]] });
       const existing = await store.getState(from.id);
@@ -326,6 +336,12 @@ export async function handleUpdate(update, env, store) {
       `تعرفهٔ شما: ${pricingGroupLabel(pricing.pricing_group)}\nقیمت هر بلیت برای شما: ${money(pricing.unit_price)} تومان`,
       pricing.pricing_group === 'fum_student' && STUDENT_RATE_NOTE,
     );
+    const form=await store.getRegistrationForm(event.id);
+    if(form.fields.length) {
+      const field=form.fields[0];
+      await sendEventDetails(event,'پرسش ثبت‌نام: '+field.label+(field.type==='yesno'?' (بله یا خیر)':'')+(!field.required?' · برای رد کردن «-» بفرستید.':''));
+      return store.setState(from.id,'registration_form',{event_id:event.id,revision:form.revision,answers:[],last_update_id:update.update_id});
+    }
     const nextStep = 'تعداد بلیت مورد نظر را وارد کنید.\nبرای انصراف، /cancel را بفرستید.';
     const markup = event.questions_open && await store.getEventQuestionAccess(event.id, from.id)
       ? { inline_keyboard: [[eventQuestionButton(event.id)]] } : undefined;
@@ -381,8 +397,9 @@ export async function handleUpdate(update, env, store) {
     if (offset) keyboard.push([{ text: 'پیام‌های تازه‌تر', callback_data: `sp:v:${ticket.id}:${Math.max(0, offset - 3)}` }]);
     await send(paragraphs(`💬 تیکت #${ticket.id} · ${ticket.event_name}\nوضعیت: ${SUPPORT_STATUSES[ticket.status]}`, ...history), { inline_keyboard: keyboard });
   };
+  const association=env.ASSOCIATION_NAME?.trim();
   const startSignup = (eventId = null) => transition('signup:full_name', {
-    profile: {}, username: from.username || '', ...(eventId ? { registration_event_id: eventId, quick_signup: true } : {}),
+    profile: {}, username: from.username || '', quick_signup:Boolean(eventId||association), ...(eventId ? { registration_event_id: eventId } : {}),
   }, paragraphs('👤 ساخت حساب کاربری', eventId && 'پس از ساخت حساب، ثبت‌نام همین رویداد را ادامه می‌دهید.', FULL_NAME_PROMPT));
   const promptFumStudentNumber = async (eventId = null, chooseStudentTariff = false, event) => transition('fum_student_number',
     { event_id: eventId ? Number(eventId) : null, choose_student_tariff: chooseStudentTariff },
@@ -436,7 +453,7 @@ export async function handleUpdate(update, env, store) {
     const receipt = telegramReceipt(message);
     if (!receipt) return send('📎 رسید را به‌صورت عکس یا فایل PDF بفرستید.');
     if ((receipt.file.file_size || 0) > 10 * 1024 * 1024) return send('حجم فایل بیشتر از ۱۰ مگابایت است. نسخهٔ کم‌حجم‌تری از رسید بفرستید.');
-    if (!env.VERIFICATION_CHAT) return send(`ℹ️ بررسی پرداخت فعلاً در دسترس نیست.\n\n${SUPPORT_CONTACT}`);
+    if (!env.VERIFICATION_CHAT) return send(`ℹ️ بررسی پرداخت فعلاً در دسترس نیست.\n\n${env.ASSOCIATION_SUPPORT_CONTACT || (association?'با مسئول پشتیبانی همین انجمن تماس بگیرید.':SUPPORT_CONTACT)}`);
     const { file, type } = receipt;
     const order = await store.submitReceipt(orderId, from.id, file.file_id, type, `${updateKey}:receipt`);
     const price = order.team_registration ? `تیم: ${order.team_name}\nتعداد اعضا: ${money(order.quantity)}`
@@ -601,7 +618,7 @@ export async function handleUpdate(update, env, store) {
             await transition('idle', {}, `ℹ️ ${error.message}`, MENU);
             return answer('ثبت‌نام این رویداد بسته شده است');
           }
-          if (error.code === 'PRICE_CHANGED') {
+          if (error.code === 'PRICE_CHANGED' || error.code === 'FORM_CHANGED') {
             await answer('مبلغ تغییر کرده است');
             await store.setState(from.id, 'idle', { last_update_id: update.update_id });
             return selectEvent(current.event_id);
@@ -658,6 +675,16 @@ export async function handleUpdate(update, env, store) {
       if (state) {
         const data = stateData(state);
         if (data.last_update_id === update.update_id) return;
+        if(state.step==='application_description'){
+          if(!rawText||rawText.length>2000)return send('شرح پرونده را در یک پیام متنی حداکثر ۲۰۰۰ نویسه‌ای بفرستید.');
+          return transition('application_document',{event_id:data.event_id,description:rawText},'یک PDF حداکثر ۱۰ مگابایتی بفرستید یا «بدون فایل» را تایپ کنید.');
+        }
+        if(state.step==='application_document'){
+          const file=message.document;
+          if(rawText!=='بدون فایل' && (!file||file.mime_type!=='application/pdf'||!Number.isSafeInteger(file.file_size)||file.file_size<=0||file.file_size>10*1024*1024||!file.file_id))return send('فایل PDF معتبر تا ده مگابایت یا «بدون فایل» بفرستید.');
+          const row=await store.submitApplication(data.event_id,from.id,data.description,file?.file_id,updateKey+':application');
+          return transition('idle',{},'پرونده شماره '+row.id+' ثبت شده است. وضعیت از /applications قابل دریافت است.',MENU);
+        }
         if (state.step === 'support_message') {
           const photo = message.photo?.at(-1);
           const document = message.document;
@@ -690,6 +717,17 @@ export async function handleUpdate(update, env, store) {
           if (!rawText) return send('نام را به‌صورت پیام متنی بفرستید.');
           return await team.text(state.step, data, rawText);
         }
+        if(state.step==='registration_form') {
+          const form=await store.getRegistrationForm(data.event_id);
+          if(form.revision!==data.revision) return selectEvent(data.event_id);
+          const field=form.fields[data.answers.length];
+          if(!field)return selectEvent(data.event_id);
+          const answer=store.validateRegistrationAnswer(field,!field.required&&text==='-'?'':text);
+          const answers=[...data.answers,answer];
+          const next=form.fields[answers.length];
+          if(next)return transition('registration_form',{...data,answers},next.label+(next.type==='yesno'?' (بله یا خیر)':'')+(!next.required?' · برای رد کردن «-» بفرستید.':''));
+          return transition('reserve_quantity',{event_id:data.event_id,registration_form:{revision:form.revision,answers}},'تعداد بلیت مورد نظر را وارد کنید.');
+        }
         if (state.step === 'reserve_quantity') {
           const quote = await store.quoteOrder(from.id, data.event_id, positive(text), configuredStudentNumberLength(env.FUM_STUDENT_NUMBER_LENGTH));
           const quoteNonce = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
@@ -699,7 +737,7 @@ export async function handleUpdate(update, env, store) {
             quote.pricing_group === 'fum_student' && STUDENT_RATE_NOTE,
             'اگر اطلاعات سفارش درست است، «تأیید و رزرو» را بزنید.',
           ), { inline_keyboard: [[{ text: 'تأیید و رزرو', callback_data: `rq:y:${quoteNonce}` }, { text: 'انصراف', callback_data: `rq:n:${quoteNonce}` }]] });
-          await store.setState(from.id, 'reserve_confirm', { ...quote, quote_nonce: quoteNonce, last_update_id: update.update_id });
+          await store.setState(from.id, 'reserve_confirm', { ...quote, registration_form:data.registration_form, quote_nonce: quoteNonce, last_update_id: update.update_id });
           return;
         }
         if (state.step === 'reserve_confirm') {
@@ -722,13 +760,54 @@ export async function handleUpdate(update, env, store) {
     const command = match[1].toLowerCase();
     const arg = (match[2] || '').trim();
     if (command === 'start') {
+      if(/^web_\d+$/.test(arg)){
+        if(chat.type!=='private')return send('لینک ورود وب را در گفت‌وگوی خصوصی دریافت کنید.');
+        const eventId=Number(arg.slice(4));
+        const publication=await store.getEventPublication(eventId);
+        const event=await store.getEvent(eventId);
+        if(!publication?.published||!event?.registration_open||event.team_registration)return send('ثبت‌نام وب این رویداد در دسترس نیست.');
+        const account=await store.getUser(from.id);
+        if(!account?.phone)return send('ابتدا با /add_account حساب و شماره تماس را تکمیل کنید، سپس دوباره لینک ثبت‌نام وب را باز کنید.');
+        const token=await createWebRegistrationCode(store.db,from.id,eventId);
+        return send('لینک اختصاصی ثبت‌نام وب (پنج دقیقه اعتبار دارد).',{inline_keyboard:[[{text:'ورود به ثبت‌نام وب',url:link(env,'/event-web.html?event='+publication.slug+'#login='+token)}]]});
+      }
       const eventId = arg.startsWith(EVENT_LINK_PREFIX) ? arg.slice(EVENT_LINK_PREFIX.length) : '';
       if (/^\d+$/.test(eventId)) return await selectEvent(eventId);
       if (arg.startsWith(EVENT_LINK_PREFIX)) return send('⚠️ لینک ثبت‌نام رویداد معتبر نیست.\n\nمی‌توانید رویدادهای فعال را از منوی «رویدادها» ببینید.', MENU);
       if (arg === 'availableEvents') return showEvents();
-      return send('👋 به ربات انجمن علمی رباتیک خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.', MENU);
+      return send(`👋 به ربات ${association||'انجمن علمی رباتیک'} خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.`, MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
+    if(command==='apply'){
+      if(chat.type!=='private'||!/^\d+$/.test(arg))return send('دستور /apply را با شناسه رویداد در گفت‌وگوی خصوصی بفرستید.');
+      if(!await needAccount())return;
+      const call=await store.getEventCall(Number(arg));
+      if(!call?.enabled||call.closes_at<=Date.now()/1000||!await store.getEventSummary(Number(arg)))return send('فراخوان در دسترس نیست.');
+      return transition('application_description',{event_id:Number(arg)},call.prompt+'\nشرح پرونده خود را بفرستید.');
+    }
+    if(command==='applications'){
+      if(chat.type!=='private')return send('وضعیت پرونده را در گفت‌وگوی خصوصی مشاهده کنید.');
+      const rows=await store.userApplications(from.id);
+      return send(rows.length?rows.map(row=>row.name+' · '+({submitted:'در انتظار بررسی',accepted:'پذیرفته شد',rejected:'رد شد'}[row.status])+(row.review_note?' · '+row.review_note:'')).join('\n'):'پرونده‌ای ثبت نشده است.');
+    }
+    if (command === 'waitlist' || command === 'unwaitlist') {
+      if(chat.type!=='private'||!/^\d+(?:\s+\d+)?$/.test(arg))return send('دستور را همراه شناسهٔ رویداد و تعداد نفرات در گفت‌وگوی خصوصی بفرستید.');
+      const [eventId,quantity='1']=arg.split(/\s+/);
+      if(command==='unwaitlist'){await store.leaveWaitlist(Number(eventId),from.id);return send('از فهرست انتظار خارج شدید.');}
+      const result=await store.joinWaitlist(Number(eventId),from.id,Number(quantity),Boolean(env.VERIFICATION_CHAT));
+      return send(result.joined?'در فهرست انتظار ثبت شدید.':'فهرست انتظار برای این رویداد یا حساب در دسترس نیست.');
+    }
+    if (command === 'certificates') {
+      if(chat.type!=='private') return send('گواهی‌ها را در گفت‌وگوی خصوصی دریافت کنید.');
+      const rows=await store.listUserCertificates(from.id);
+      return send(rows.length?'گواهی‌های حضور شما':'گواهی حضور صادر نشده است.',rows.length?{inline_keyboard:rows.map(row=>[{text:row.event_name.slice(0,60),url:link(env,'/certificate/'+row.token)}])}:undefined);
+    }
+    if (command === 'remind' || command === 'unremind') {
+      if (chat.type !== 'private' || !/^\d+$/.test(arg)) return send('در گفت‌وگوی خصوصی، شناسهٔ رویداد را بعد از دستور وارد کنید.');
+      const enabled=command==='remind';
+      const ok=await store.setEventReminder(Number(arg),from.id,enabled);
+      return send(ok?(enabled?'یادآوری فعال شد.':'یادآوری لغو شد.'):'برای یادآوری باید ثبت‌نام تأییدشده داشته باشید.');
+    }
     if (command === 'help') {
       const events = commandGuide('🎫 رویدادها و بلیت‌ها', [
         ['رویدادهای فعال', '/available_events'],
@@ -738,7 +817,7 @@ export async function handleUpdate(update, env, store) {
       const account = commandGuide('👤 حساب کاربری', [
         ['ساخت حساب', '/add_account'],
         ['اطلاعات حساب', '/get_account'],
-        ['تکمیل شمارهٔ دانشجویی فردوسی', '/complete_student_info'],
+        ...(association?[]:[['تکمیل شمارهٔ دانشجویی فردوسی', '/complete_student_info']]),
         ['حذف حساب', '/delete_account'],
       ]);
       const other = commandGuide('سایر دستورها', [
@@ -753,7 +832,7 @@ export async function handleUpdate(update, env, store) {
       ]) : isChecker ? commandGuide('پذیرش', [
         ['پنل پذیرش', '/admin'],
         ['راهنمای پذیرش', '/checkin_help'],
-      ]) : '';
+      ]) : eventStaff ? commandGuide('تیم رویداد', [['پنل رویدادهای واگذارشده', '/admin']]) : '';
       return send(paragraphs('📖 راهنمای ربات انجمن', events, account, other, staff), MENU);
     }
     if (command === 'cancel') {
@@ -778,6 +857,7 @@ export async function handleUpdate(update, env, store) {
       return;
     }
     if (command === 'complete_student_info') {
+      if(association)return send(UNKNOWN_COMMAND,MENU);
       const user = await needAccount();
       if (!user) return;
       if (!isFumStudent(user.profile)) return send('ℹ️ در حساب شما وضعیت دانشجویی فردوسی ثبت نشده است. برای رویدادهای دارای تعرفهٔ دانشجویی، قیمت عمومی برای شما اعمال می‌شود.', MENU);

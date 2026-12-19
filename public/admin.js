@@ -601,6 +601,49 @@ function eventRegistrationStats(event) {
   return stats;
 }
 
+async function openEventPublication(event) {
+  const path = `/api/events/${event.id}/publication`;
+  const publication = await api(path);
+  const dialog = $('event-publication-dialog');
+  const form = $('publication-form');
+  const summary = form.elements.namedItem('summary');
+  const submit = $('publication-submit');
+  const stop = $('publication-stop');
+  form.dataset.eventId = event.id;
+  const render = ({ published, summary: text, path: publicPath }) => {
+    summary.value = text;
+    $('publication-status').textContent = published ? 'صفحه منتشر شده است.' : 'صفحه منتشر نشده است.';
+    submit.textContent = published ? 'ذخیرهٔ معرفی عمومی' : 'انتشار صفحه';
+    stop.hidden = !published;
+    const links = $('publication-links');
+    links.replaceChildren();
+    if (published) {
+      links.append(link('مشاهدهٔ صفحه', publicPath, 'button secondary small', true),
+        copyButton(new URL(publicPath, location.origin).href, 'کپی لینک عمومی'));
+    }
+  };
+  const save = async published => {
+    if (submit.disabled || stop.disabled) return;
+    submit.disabled = true;
+    stop.disabled = true;
+    try {
+      const next = await api(path, { method: 'PATCH', body: { published, summary: summary.value } });
+      if (form.dataset.eventId === String(event.id)) render(next);
+    } finally {
+      submit.disabled = false;
+      stop.disabled = false;
+    }
+  };
+  form.onsubmit = e => {
+    e.preventDefault();
+    action(null, () => save(true));
+  };
+  stop.onclick = () => action(null, () => save(false));
+  $('publication-title').textContent = `صفحهٔ عمومی «${event.name}»`;
+  render(publication);
+  dialog.showModal();
+}
+
 function eventCard(event, editable) {
   const card = el('article', null, 'event-card');
   const head = el('div', null, 'event-card-head');
@@ -676,6 +719,10 @@ function eventCard(event, editable) {
 
   const actions = el('div', null, 'actions');
   if (editable) {
+    if (state.me?.role === 'owner') actions.append(link('دسترسی تیم', '/event-team.html?event=' + event.id, 'button secondary small'));
+    if (state.me?.role === 'owner') actions.append(link('گواهی حضور', '/event-certificates.html?event=' + event.id, 'button secondary small'));
+    if(!yes(event.team_registration)) actions.append(link('فرم ثبت‌نام','/event-form.html?event='+event.id,'button secondary small'));
+    actions.append(link('فراخوان و پرونده‌ها','/event-applications.html?event='+event.id,'button secondary small'));
     const editBtn = button('ویرایش', () => editEvent(event, { trigger: editBtn }), 'button small', `ویرایش رویداد ${event.name}`);
     actions.append(editBtn);
 
@@ -714,6 +761,7 @@ function eventCard(event, editable) {
       toast('رویداد حذف شد');
     }, 'button danger small');
 
+    if (state.me?.event_publication_enabled) menu.append(button('صفحهٔ عمومی', () => openEventPublication(event)));
     menu.append(toggleBtn, copyBtn, deleteBtn);
     details.append(summary, menu);
     actions.append(details);
@@ -1906,7 +1954,7 @@ function showLogin(message) {
   stopCamera();
   clearFinanceSafe();
   setMobileNavOpen(false, { returnFocus: false });
-  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'support-dialog', 'team-dialog', 'order-detail-dialog', 'mobile-menu']) {
+  for (const id of ['jalali-dialog', 'time-dialog', 'questions-dialog', 'event-publication-dialog', 'support-dialog', 'team-dialog', 'order-detail-dialog', 'mobile-menu']) {
     if ($(id)?.open) $(id).close();
   }
   $('skip-link').setAttribute('href', '#login');

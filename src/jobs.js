@@ -100,7 +100,7 @@ export async function receiveUpdate(env, update) {
   return null;
 }
 export async function processInbox(env, limit = 1, streamKey = null) {
-  const store = new Store(env.DB);
+  const store = new Store(env.DB,{associationName:env.ASSOCIATION_NAME?.trim(),supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   const active = "status IN ('new','processing')";
   const heads = streamKey === null
     ? `SELECT stream_key, MIN(update_id) AS update_id FROM inbox INDEXED BY inbox_stream_active WHERE ${active} GROUP BY stream_key`
@@ -292,6 +292,19 @@ export async function processOutbox(env, limit = 8, lane = null) {
         }
       } else {
         payload = JSON.parse(job.payload);
+        const waitlist = job.dedupe_key?.match(/^waitlist:(\d+)$/);
+        if (waitlist && !await env.DB.prepare("SELECT 1 FROM event_waitlist WHERE id=? AND status='offered' AND offered_until>unixepoch()").bind(Number(waitlist[1])).first()) {
+          await env.DB.prepare("UPDATE outbox SET status='cancelled',lease_until=0 WHERE id=? AND lease_until=?").bind(job.id,job.lease_until).run();
+          continue;
+        }
+        const reminder = job.dedupe_key?.match(/^reminder:(\d+):(\d+):(.+)$/);
+        if (reminder && !await env.DB.prepare(`SELECT 1 FROM event_reminders r JOIN events e ON e.id=r.event_id JOIN users u ON u.id=r.user_id
+          WHERE r.event_id=? AND r.user_id=? AND e.starts_at=? AND e.archived=0 AND u.is_deleted=0
+          AND unixepoch(e.starts_at)>unixepoch() AND EXISTS(SELECT 1 FROM orders o WHERE o.event_id=r.event_id AND o.user_id=r.user_id AND o.status='approved')`)
+          .bind(Number(reminder[1]),Number(reminder[2]),reminder[3]).first()) {
+          await env.DB.prepare("UPDATE outbox SET status='cancelled',lease_until=0 WHERE id=? AND lease_until=?").bind(job.id,job.lease_until).run();
+          continue;
+        }
         if ((editingPoster || payload._optionalPoster) && now() - job.created_at > 120) {
           const error = new Error('Event poster job expired');
           error.permanent = true;
@@ -347,11 +360,15 @@ export async function processOutbox(env, limit = 8, lane = null) {
   }
 }
 export async function maintenance(env, at = new Date()) {
-  const store = new Store(env.DB);
+  const store = new Store(env.DB,{associationName:env.ASSOCIATION_NAME?.trim(),supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   await store.expireOrders();
+  await store.offerWaitlist(Boolean(env.VERIFICATION_CHAT));
+  await store.queueEventReminders(Math.floor(at.getTime()/1000));
   await env.DB.batch([
     env.DB.prepare('DELETE FROM login_codes WHERE expires_at<?').bind(now()),
     env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at<?').bind(now()),
+    env.DB.prepare('DELETE FROM web_registration_codes WHERE expires_at<?').bind(now()),
+    env.DB.prepare('DELETE FROM web_registration_sessions WHERE expires_at<?').bind(now()),
     env.DB.prepare(`DELETE FROM inbox WHERE update_id IN (SELECT update_id FROM inbox INDEXED BY inbox_retention
       WHERE status='done' AND processed_at<? ORDER BY processed_at LIMIT 150)`).bind(now() - 7 * 86400),
     env.DB.prepare(`DELETE FROM outbox WHERE id IN (SELECT id FROM outbox INDEXED BY outbox_retention
