@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const tempRoot = resolve(tmpdir());
-const work = await mkdtemp(join(tempRoot, 'siahe-pilot-qa-'));
+const work = await mkdtemp(join(tempRoot, 'robotics-society-pilot-qa-'));
 const children = [];
 
 async function until(read, label) {

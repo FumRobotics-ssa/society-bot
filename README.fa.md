@@ -200,7 +200,7 @@ python scripts/restore-backup.py backup.json restore.sql
 هر صفحه چاپ حداکثر صد ردیف دارد و پیوند صفحه بعد نمایش داده میشود
 عکس نمودار معماری که در پیام با Photo معرفی شده بود در اختیار این پروژه نبود
 
-## امور مالی (سیاهه)
+## امور مالی انجمن علمی رباتیک دانشگاه فردوسی مشهد
 
 بخش «امور مالی» برای پیگیری گردش نقدی انجمن، تطبیق پرداخت بلیت‌ها با حساب‌های بانکی یا صندوق، ثبت دستی ورودی و هزینه و انتقال، ثبت بازپرداخت و گزارش‌گیری رویدادها اضافه شده است.
 
@@ -212,7 +212,7 @@ python scripts/restore-backup.py backup.json restore.sql
 ### اجرای دمو و آزمایش محلی امور مالی
 
 ```powershell
-$env:DB_PATH = Join-Path ([System.IO.Path]::GetTempPath()) ("siahe-finance-demo-{0}.sqlite" -f [guid]::NewGuid())
+$env:DB_PATH = Join-Path ([System.IO.Path]::GetTempPath()) ("robotics-society-finance-demo-{0}.sqlite" -f [guid]::NewGuid())
 $env:PUBLIC_URL = 'http://127.0.0.1:8787'
 $env:HOST = '127.0.0.1'
 $env:PORT = '8787'
