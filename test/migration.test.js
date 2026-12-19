@@ -172,7 +172,7 @@ test('daily backup filename has only project name and date', async () => {
   db.close();
 });
 
-test('a private backup restores team rosters, file references and the original single ticket', async t => {
+test('a private backup restores team rosters, public event links and the original ticket', async t => {
   const db = createDatabase(); db.exec(schema);
   const restored = createDatabase(); restored.exec(schema);
   t.after(() => { db.close(); restored.close(); });
@@ -182,6 +182,7 @@ test('a private backup restores team rosters, file references and the original s
   await store.upsertUser({ id: 1, phone: '09123456789', full_name: 'سرپرست' });
   const event = await store.saveEvent({ name: 'مسابقه تیمی', capacity: 6, is_paid: true, price: 15000,
     team_registration: true, registration_closes_at: Math.floor(Date.now() / 1000) + 3600 });
+  const publication = await store.publishEvent(event.id, 'معرفی عمومی رویداد');
   const draft = { id: 'team-draft', name: 'تیم مدار', members_json: '["سرپرست","هم‌تیمی"]', document_file_id: 'technical-file' };
   await store.run(`INSERT INTO team_registrations(id,event_id,captain_id,name,members_json,members_ready,document_file_id,document_name,document_prompt_id)
     VALUES(?,?,1,?,?,1,?,'design.pdf',101)`, draft.id, event.id, draft.name, draft.members_json, draft.document_file_id);
@@ -195,7 +196,9 @@ test('a private backup restores team rosters, file references and the original s
   await runBackup({ DB: db, BACKUP_CHAT: '-100456', S3_BUCKET: 'private', S3_ENDPOINT: 'https://backup.example.test',
     S3_ACCESS_KEY_ID: 'fixture', S3_SECRET_ACCESS_KEY: 'fixture' }, 'team-private-test');
   const telegram = await store.one("SELECT payload FROM outbox WHERE method='sendDocument'");
-  assert.equal('team_registrations' in JSON.parse(JSON.parse(telegram.payload)._documentText).tables, false);
+  const telegramTables = JSON.parse(JSON.parse(telegram.payload)._documentText).tables;
+  assert.equal('team_registrations' in telegramTables, false);
+  assert.equal('event_publications' in telegramTables, false);
   const source = join(directory, 'backup.json'), output = join(directory, 'restore.sql');
   writeFileSync(source, privateBackup);
   const result = spawnSync('python', [fileURLToPath(new URL('../scripts/restore-backup.py', import.meta.url)), source, output], { encoding: 'utf8' });
@@ -209,4 +212,5 @@ test('a private backup restores team rosters, file references and the original s
   assert.equal(saved.tickets.length, 1);
   assert.equal(saved.tickets[0].token, order.tickets[0].token);
   assert.equal(saved.receipt_prompt_id, null);
+  assert.deepEqual(await new Store(restored).getEventPublication(event.id), publication);
 });

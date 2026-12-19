@@ -30,6 +30,10 @@ const PAYMENT_INSTRUCTIONS = 'اطلاعات واریز در توضیحات رو
 const UNKNOWN_COMMAND = 'این دستور موجود نیست یا اجازه اجرای آن را ندارید';
 const BOT_USERNAME_CACHE_MS = 60 * 60 * 1000;
 
+export function eventRegistrationLink(username, id) {
+  return `https://t.me/${username}?start=${EVENT_LINK_PREFIX}${id}`;
+}
+
 let botIdentity;
 async function botUsername(env) {
   const token = env.BOT_TOKEN;
@@ -241,7 +245,7 @@ export async function handleUpdate(update, env, store) {
     const event = await store.getEventSummary(positive(eventId));
     if (!event) return send('رویداد پیدا نشد یا بایگانی شده است', MENU);
     const username = await botUsername(env);
-    const url = `https://t.me/${username}?start=${EVENT_LINK_PREFIX}${event.id}`;
+    const url = eventRegistrationLink(username, event.id);
     const status = event.registration_open ? '' : 'پس از باز شدن ثبت‌نام، همین لینک کار می‌کند.';
     return send(paragraphs(`🔗 لینک ثبت‌نام «${event.name}»`, url, status), {
       inline_keyboard: [[{ text: 'کپی لینک ثبت‌نام', copy_text: { text: url } }]],

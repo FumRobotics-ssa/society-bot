@@ -266,6 +266,23 @@
         <div id="question-list"></div>
       </dialog>
 
+      <dialog id="event-publication-dialog" class="questions-dialog" aria-labelledby="publication-title">
+        <div class="section-heading">
+          <h2 id="publication-title">صفحهٔ عمومی رویداد</h2>
+          <form method="dialog"><button class="button secondary small" type="submit">بستن</button></form>
+        </div>
+        <p id="publication-status" role="status"></p>
+        <div id="publication-links" class="actions"></div>
+        <form id="publication-form">
+          <label>معرفی عمومی رویداد<textarea name="summary" rows="4" maxlength="1000"></textarea></label>
+          <p class="muted">نام، زمان، نشانی مکان، تعرفه و این معرفی در لینک عمومی دیده می‌شوند.</p>
+          <div class="actions">
+            <button id="publication-submit" class="button" type="submit">انتشار صفحه</button>
+            <button id="publication-stop" class="button danger" type="button" hidden>توقف انتشار</button>
+          </div>
+        </form>
+      </dialog>
+
       <section id="view-places" data-panel="places" hidden>
         <form id="place-form" class="panel form-panel"><h2 id="place-form-title">افزودن مکان</h2><input name="id" type="hidden"><div class="form-grid"><label>نام مکان<input name="name" maxlength="200" required></label><label>ظرفیت<input name="capacity" type="number" min="1" max="100000" required></label><label class="full">نشانی<textarea name="address" rows="2" maxlength="1000" required></textarea></label><label class="full">لینک مکان در نشان<input name="map_url" type="url" dir="ltr" inputmode="url" maxlength="1000" placeholder="https://neshan.org/maps/..."><small>لینک اشتراک‌گذاری مکان را از نشان کپی کنید</small></label></div><div class="form-actions"><button class="button" type="submit">ذخیره مکان</button><button id="reset-place" class="button secondary" type="button">پاک کردن فرم</button></div></form>
         <div id="places-list"></div>

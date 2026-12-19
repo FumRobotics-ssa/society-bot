@@ -432,6 +432,33 @@ export class Store {
     return this.one(`SELECT id,name,active,(${REGISTRATION_OPEN}) AS registration_open FROM events e WHERE id=? AND archived=0`, Number(id));
   }
   async getEvent(id) { return this.one(`${this.eventSelect()} WHERE e.id=?`, Number(id)); }
+  async getEventPublication(id) {
+    return this.one(`SELECT pub.slug,pub.published,pub.summary
+      FROM events e LEFT JOIN event_publications pub ON pub.event_id=e.id
+      WHERE e.id=? AND e.archived=0`, int(id, 'شناسه رویداد'));
+  }
+  async publishEvent(id, summary) {
+    const slug = crypto.randomUUID().replaceAll('-', '');
+    const text = string(summary, 'معرفی عمومی رویداد', 1000);
+    return this.one(`INSERT INTO event_publications(event_id,slug,published,summary)
+      SELECT id,?,1,? FROM events WHERE id=? AND archived=0 AND active=1
+      ON CONFLICT(event_id) DO UPDATE SET published=1,summary=excluded.summary
+      RETURNING slug,published,summary`, slug, text, int(id, 'شناسه رویداد'));
+  }
+  async unpublishEvent(id) {
+    return this.one(`UPDATE event_publications SET published=0 WHERE event_id=?
+      RETURNING slug,published,summary`, int(id, 'شناسه رویداد'));
+  }
+  async getPublicEvent(slug) {
+    return this.one(`SELECT e.id,e.name,e.starts_at,e.ends_at,e.registration_closes_at,
+      e.price,e.is_paid,e.pricing_mode,e.fum_student_price,e.team_registration,e.active,
+      (${REGISTRATION_OPEN}) AS registration_open,
+      e.capacity <= COALESCE((SELECT SUM(quantity) FROM orders WHERE event_id=e.id AND ${OCCUPIED}),0) AS full,
+      p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,pub.summary
+      FROM event_publications pub JOIN events e ON e.id=pub.event_id
+      LEFT JOIN places p ON p.id=e.place_id
+      WHERE pub.slug=? AND pub.published=1 AND e.archived=0`, slug);
+  }
   async saveEvent(data, id = null) {
     const old = id ? await this.getEvent(int(id, 'شناسه رویداد')) : null;
     if (id && !old) throw domainError('NOT_FOUND', 'رویداد پیدا نشد');

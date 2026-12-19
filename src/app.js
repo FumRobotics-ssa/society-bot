@@ -7,9 +7,10 @@ import { notifyOrder } from './bot.js';
 import { FinanceStore, isFinanceEnabled } from './finance.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
 import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
+import { publicEventConfig, renderPublicEvent, renderUnavailableEvent } from './public-events.js';
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json;charset=utf-8', ...headers } });
-const html = text => new Response(text, { headers: { 'Content-Type': 'text/html;charset=utf-8' } });
+const html = (text, status = 200) => new Response(text, { status, headers: { 'Content-Type': 'text/html;charset=utf-8' } });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]));
 const persianNumber = value => String(value ?? '').replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
 const escFa = value => esc(persianNumber(value));
@@ -134,7 +135,7 @@ async function api(request, env, store, url) {
   if (!session) fail('برای ادامه از ربات وارد پنل شوید', 401);
   if (path === '/api/me') {
     return json(session.role === 'owner' || session.role === 'admin'
-      ? { ...session, finance_enabled: isFinanceEnabled(env) }
+      ? { ...session, finance_enabled: isFinanceEnabled(env), event_publication_enabled: Boolean(publicEventConfig(env)) }
       : session);
   }
   if (path === '/api/logout' && method === 'POST') {
@@ -153,6 +154,26 @@ async function api(request, env, store, url) {
       ...(ticket.team_registration ? { team_name: ticket.team_name, team_size: ticket.quantity } : {}) });
   }
   if (session.role === 'checkin') fail('دسترسی شما فقط برای ثبت ورود است', 403);
+  const publication = path.match(/^\/api\/events\/(\d+)\/publication$/);
+  if (publication) {
+    if (!publicEventConfig(env)) fail('انتشار صفحهٔ رویداد برای این نمونه تنظیم نشده است', 404);
+    const [, id] = publication;
+    const existing = await store.getEventPublication(id);
+    if (!existing) fail('رویداد پیدا نشد', 404);
+    const response = row => json({
+      published: Boolean(row?.published),
+      summary: row?.summary || '',
+      path: row?.published ? `/event/${row.slug}` : null,
+    });
+    if (method === 'GET') return response(existing);
+    if (method !== 'PATCH') fail('روش درخواست مجاز نیست', 405);
+    const data = await body(request, 8192);
+    if (typeof data?.published !== 'boolean') fail('وضعیت انتشار را مشخص کنید', 400);
+    const saved = data.published ? await store.publishEvent(id, data.summary) : await store.unpublishEvent(id);
+    if (data.published && !saved) fail('برای انتشار، ابتدا ثبت‌نام رویداد را فعال کنید', 409);
+    await store.audit(session.user_id, data.published ? 'event.publish' : 'event.unpublish', id, {});
+    return response(saved);
+  }
   if (path.startsWith('/api/finance/')) {
     if (!isFinanceEnabled(env)) fail('بخش امور مالی فعال نیست', 404);
     const finance = new FinanceStore(env.DB);
@@ -204,7 +225,7 @@ async function api(request, env, store, url) {
       if (session.role !== 'owner') fail('فقط مالک می‌تواند پشتیبان کامل مالی تهیه کند', 403);
       await store.audit(session.user_id, 'backup.export_finance', 'database', {});
       return download(
-        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true }),
+        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true, includeEventPublications: true }),
         `robotics-society-finance-${backupDate()}.json`,
         'application/json',
       );
@@ -396,7 +417,7 @@ async function api(request, env, store, url) {
   }
   if (path === '/api/backup' && method === 'GET') {
     await store.audit(session.user_id, 'backup.export', 'database', {});
-    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeEventPublications: true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
   }
   if (path.startsWith('/api/admins')) {
     if (session.role !== 'owner') fail('فقط مالک میتواند دسترسی مدیران را تغییر دهد', 403);
@@ -426,6 +447,13 @@ async function route(request, env, ctx) {
   }
   if (url.pathname.startsWith('/api/')) return api(request, env, store, url);
   if (request.method !== 'GET' && request.method !== 'HEAD') fail('روش درخواست مجاز نیست', 405);
+  const publicEvent = url.pathname.match(/^\/event\/([0-9a-f]{32})$/);
+  if (publicEvent) {
+    const config = publicEventConfig(env);
+    const event = config && await store.getPublicEvent(publicEvent[1]);
+    if (request.method === 'HEAD') return html(null, event ? 200 : 404);
+    return event ? html(renderPublicEvent(event, config)) : html(renderUnavailableEvent(), 404);
+  }
   const ticket = url.pathname.match(/^\/ticket\/([a-f0-9]{64})(\/qr\.svg)?$/);
   if (ticket) {
     const row = await store.getTicket(ticket[1]); if (!row || row.token !== ticket[1]) fail('بلیت پیدا نشد', 404);
@@ -443,7 +471,7 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && url.pathname !== '/event-public.css' && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

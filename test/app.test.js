@@ -21,6 +21,73 @@ function fixture() {
   return { db, env, store, request };
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
+
+test('public event pages require explicit publication and follow live registration status', async t => {
+  const { db, env, store, request } = fixture();
+  t.after(() => db.close());
+  const place = await store.savePlace({ name: 'تالار', address: 'نشانی عمومی', capacity: 1 });
+  const event = await store.saveEvent({
+    name: 'کارگاه & گفتگو', description: 'توضیحات داخلی', payment_instructions: 'اطلاعات واریز خصوصی',
+    place_id: place.id, active: 0, capacity: 1, starts_at: '2040-05-01T10:00:00Z',
+    poster_url: 'https://example.test/hidden-poster.png',
+  });
+  const path = `/api/events/${event.id}/publication`;
+  const owner = await cookie(db, 99);
+  const patch = (data, auth = owner) => request(path, {
+    method: 'PATCH', headers: { Cookie: auth, Origin: env.PUBLIC_URL }, body: JSON.stringify(data),
+  });
+  assert.equal((await patch({ published: true })).status, 404);
+  env.PUBLIC_EVENT_ORGANIZER = 'انجمن نمونه';
+  env.PUBLIC_EVENT_BOT_USERNAME = 'ExampleAssociationBot';
+  assert.equal((await patch({ published: true }, '')).status, 401);
+  await store.setAdmin(5, 'checkin');
+  assert.equal((await patch({ published: true }, await cookie(db, 5))).status, 403);
+  assert.deepEqual(await (await request(path, { headers: { Cookie: owner } })).json(), { published: false, summary: '', path: null });
+  assert.equal((await patch({ published: true })).status, 409);
+
+  await store.saveEvent({ active: 1 }, event.id);
+  assert.equal(await store.getPublicEvent('0'.repeat(32)), null);
+  const saved = await patch({ published: true, summary: 'معرفی عمومی <کارگاه>' });
+  assert.equal(saved.status, 200);
+  const published = await saved.json();
+  assert.match(published.path, /^\/event\/[0-9a-f]{32}$/);
+  const opened = await request(published.path);
+  const markup = await opened.text();
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.get('Cache-Control'), 'no-store');
+  assert.match(markup, /کارگاه &amp; گفتگو/);
+  assert.match(markup, /معرفی عمومی &lt;کارگاه&gt;/);
+  assert.match(markup, /نشانی عمومی/);
+  assert.match(markup, /رایگان/);
+  assert.match(markup, /ساعت ۱۳:۳۰/);
+  assert.match(markup, new RegExp(`https://t.me/ExampleAssociationBot\\?start=getTicket_${event.id}`));
+  assert.doesNotMatch(markup, /توضیحات داخلی|اطلاعات واریز خصوصی|hidden-poster/);
+  const head = await request(published.path, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+
+  await store.upsertUser({ id: 1, phone: '09120000000', full_name: 'شرکت‌کننده آزمایشی' });
+  await store.reserve(1, event.id, 1, 'last-seat');
+  const full = await (await request(published.path)).text();
+  assert.match(full, /ظرفیت تکمیل است/);
+  assert.doesNotMatch(full, /ثبت‌نام در تلگرام|شرکت‌کننده آزمایشی|09120000000/);
+  await store.saveEvent({ registration_closes_at: 1700000000 }, event.id);
+  assert.match(await (await request(published.path)).text(), /مهلت ثبت‌نام پایان یافته است/);
+  await store.saveEvent({ active: 0 }, event.id);
+  assert.match(await (await request(published.path)).text(), /ثبت‌نام متوقف است/);
+
+  assert.equal((await patch({ published: false })).status, 200);
+  assert.equal((await request(published.path)).status, 404);
+  await store.saveEvent({ active: 1 }, event.id);
+  const again = await patch({ published: true, summary: 'معرفی تازه' });
+  assert.equal((await again.json()).path, published.path);
+  const snapshot = await request('/api/backup', { headers: { Cookie: owner } });
+  assert.equal(snapshot.status, 200);
+  assert.ok((await snapshot.json()).tables.event_publications.some(row => row.event_id === event.id && row.published === 1));
+  await store.deleteEvent(event.id);
+  assert.equal((await request(published.path)).status, 404);
+});
+
 test('team registration keeps another event receipt segregated and issues one ticket for one team fee', async t => {
   const { db, env, store, request } = fixture();
   t.after(() => db.close());
