@@ -40,7 +40,7 @@ export function eventCalendar(event, publicUrl) {
   if (!event.starts_at || !Number.isFinite(start.getTime())) return null;
   const stamp = date => date.toISOString().replace(/[-:]|\.\d{3}/g,'');
   const value = input => String(input || '').replace(/\\/g,'\\\\').replace(/\r?\n|\r/g,'\\n').replace(/[,;]/g,'\\$&');
-  const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Siahe//Events//FA','BEGIN:VEVENT',
+  const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Ferdowsi University of Mashhad Robotics Society//Events//FA','BEGIN:VEVENT',
     'UID:'+new URL(publicUrl).hostname+'-'+event.id,
     'DTSTAMP:'+stamp(new Date()),'DTSTART:'+stamp(start),'SUMMARY:'+value(event.name)];
   const end = new Date(event.ends_at);
