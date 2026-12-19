@@ -22,6 +22,42 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('event team roles isolate registration, attendance, export and existing sessions', async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const first=await store.saveEvent({name:'First',capacity:2});
+  const second=await store.saveEvent({name:'Second',capacity:2});
+  await store.upsertUser({id:1,full_name:'First attendee',phone:'09120000000'});
+  await store.upsertUser({id:2,full_name:'Other attendee',phone:'09120000001'});
+  const a=(await store.reserve(1,first.id,1,'team-a')).tickets[0];
+  const b=(await store.reserve(2,second.id,1,'team-b')).tickets[0];
+  const owner=await cookie(db,99),manager=await cookie(db,10),checker=await cookie(db,11);
+  const call=(path,auth=owner,method='GET',data)=>request(path,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL},body:data===undefined?undefined:JSON.stringify(data)});
+  const base='/api/event-team/'+first.id;
+  for(const [user_id,role] of [[10,'manager'],[11,'checkin']]){
+    assert.equal((await call(base+'/members',owner,'POST',{user_id,role,expires_at:Math.floor(Date.now()/1000)+3600})).status,200);
+  }
+  assert.equal((await call('/api/me',manager)).status,200);
+  await handleUpdate({update_id:30000,message:{from:{id:10},chat:{id:10,type:'private'},text:'/admin'}},env,store);
+  const outbound=await store.one("SELECT payload FROM outbox WHERE dedupe_key='update:30000:reply'");
+  assert.match(JSON.parse(outbound.payload).reply_markup.inline_keyboard[0][0].url,/\/event-team.html#login=/);
+  assert.deepEqual((await (await call('/api/event-team/events',manager)).json()).map(e=>e.id),[first.id]);
+  assert.equal((await call('/api/users',manager)).status,403);
+  assert.equal((await call('/api/check-in',checker,'POST',{token:b.token})).status,403);
+  assert.equal((await call(base+'/check-in',checker,'POST',{token:b.token})).status,409);
+  assert.equal((await call(base+'/check-in',checker,'POST',{token:a.token})).status,200);
+  assert.equal((await call(base+'/export',checker)).status,403);
+  assert.equal((await call('/api/event-team/'+second.id+'/export',manager)).status,404);
+  const exported=await (await call(base+'/export',manager)).text();
+  assert.match(exported,/First attendee/);assert.doesNotMatch(exported,/Other attendee/);
+  assert.equal((await call(base+'/registration',manager,'PATCH',{active:false})).status,200);
+  assert.equal((await store.getEvent(first.id)).active,0);
+  assert.equal((await store.getEvent(second.id)).active,1);
+  assert.equal((await call(base+'/members/10',owner,'DELETE')).status,200);
+  assert.equal((await call('/api/me',manager)).status,401);
+  await store.run('UPDATE event_access SET expires_at=unixepoch()-1 WHERE user_id=11');
+  assert.equal((await call('/api/me',checker)).status,401);
+});
+
 test('public event pages require explicit publication and follow live registration status', async t => {
   const { db, env, store, request } = fixture();
   t.after(() => db.close());

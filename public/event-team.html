@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>تیم رویداد</title><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/event-public.css"><link rel="stylesheet" href="/style.css"><script type="module" src="/event-team.js"></script></head>
+<body><main class="panel">
+  <h1>تیم و پذیرش رویداد</h1>
+  <p id="status" role="status">در حال بررسی ورود…</p>
+  <label>رویداد<select id="events"></select></label>
+  <section id="management" hidden>
+    <h2>مدیریت دسترسی</h2>
+    <form id="grant"><label>شناسه تلگرام<input name="user_id" type="number" min="1" required></label>
+      <label>نقش<select name="role"><option value="manager">مدیر رویداد</option><option value="checkin">مسئول پذیرش</option></select></label>
+      <label>مدت اعتبار (روز)<input name="days" type="number" min="1" max="365" value="7" required></label>
+      <button class="button" type="submit">واگذاری دسترسی</button></form>
+    <ul id="members"></ul>
+  </section>
+  <section id="operations" hidden>
+    <h2>پذیرش</h2><form id="scan"><label>کد یا لینک بلیت<input name="token" required></label><button class="button" type="submit">ثبت ورود</button></form>
+    <p id="result" role="status"></p>
+  </section>
+  <section id="reports" hidden><h2>گزارش حضور</h2><p id="counts"></p><a id="export" class="button">دانلود CSV</a>
+    <button class="button secondary" id="toggle" type="button">تغییر وضعیت ثبت‌نام</button></section>
+  <a id="back" class="button secondary" href="/admin" hidden>پنل مدیریت</a>
+  <button class="button secondary" id="logout" type="button">خروج</button>
+</main></body></html>

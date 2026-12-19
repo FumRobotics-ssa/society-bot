@@ -142,6 +142,56 @@ async function api(request, env, store, url) {
     await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash=?').bind(await digest(cookieToken(request))).run();
     return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(request, '', 0) });
   }
+  if (path === '/api/event-team/events' && method === 'GET') {
+    if (session.role === 'owner') return json((await allPages(opts => store.listEvents(opts))).map(({id,name,active}) => ({id,name,active,role:'owner'})));
+    if (session.role === 'event_staff') return json(await store.listAccessibleEvents(session.user_id));
+    fail('دسترسی ندارید',403);
+  }
+  const eventStaffRoute = path.match(/^\/api\/event-team\/(\d+)\/(members|attendance|check-in|registration|export)(?:\/(\d+))?$/);
+  if (eventStaffRoute) {
+    const [,id,action,member] = eventStaffRoute;
+    const owner = session.role === 'owner';
+    const access = owner ? await store.getEventSummary(id) : session.role === 'event_staff' && await store.getEventAccess(id,session.user_id);
+    if (!access) fail('رویداد پیدا نشد',404);
+    const manager = owner || access.role === 'manager';
+    if (action === 'members' && owner) {
+      if (method === 'GET' && !member) return json(await store.listEventAccess(id));
+      if (method === 'POST' && !member) {
+        const data = await body(request);
+        await store.grantEventAccess(id,data.user_id,data.role,data.expires_at,session.user_id);
+        return json({ok:true});
+      }
+      if (method === 'DELETE' && member) {
+        await store.revokeEventAccess(id,member,session.user_id);
+        return json({ok:true});
+      }
+    }
+    if (action === 'check-in' && method === 'POST' && !member) {
+      if (env.CHECKIN_RATE_LIMITER && !(await env.CHECKIN_RATE_LIMITER.limit({key:'admin:'+session.user_id})).success) fail('تعداد درخواست‌ها زیاد است',429);
+      let token = String((await body(request)).token || '').trim();
+      if (token.includes('/ticket/')) token = token.split('/ticket/').at(-1).split(/[?#]/)[0];
+      if (owner && Number((await store.getTicket(token))?.event_id) !== Number(id)) fail('بلیت پیدا نشد',404);
+      const ticket = await store.checkIn(token,session.user_id,owner ? null : Number(id));
+      return json({full_name:ticket.full_name,already_checked_in:ticket.already_checked_in,checked_in_at:ticket.checked_in_at});
+    }
+    if (manager && action === 'registration' && method === 'PATCH' && !member) {
+      const data = await body(request);
+      if (typeof data.active !== 'boolean') fail('وضعیت ثبت‌نام معتبر نیست');
+      const changed = await store.run(`UPDATE events SET active=?,updated_at=unixepoch() WHERE id=? AND archived=0
+        AND (?=1 OR EXISTS(SELECT 1 FROM event_access WHERE event_id=events.id AND user_id=? AND role='manager' AND expires_at>unixepoch()))`,Number(data.active),Number(id),Number(owner),session.user_id);
+      if (!changed.meta.changes) fail('رویداد پیدا نشد',404);
+      await store.audit(session.user_id,'event.registration',id,{active:data.active});
+      return json({ok:true});
+    }
+    if (manager && ['attendance','export'].includes(action) && method === 'GET' && !member) {
+      const tickets = await allPages(opts => store.listTickets({...opts,eventId:id}));
+      const records = tickets.filter(t=>t.order_status==='approved').map(({full_name,checkin_code,checked_in_at})=>({full_name,checkin_code,checked_in_at}));
+      if (action === 'attendance') return json({tickets:records.length,attended:records.filter(t=>t.checked_in_at!=null).length});
+      return download(csv(records,['full_name','checkin_code','checked_in_at']),'attendance.csv','text/csv;charset=utf-8');
+    }
+    fail('دسترسی ندارید',403);
+  }
+  if (session.role === 'event_staff') fail('دسترسی شما محدود به رویدادهای واگذارشده است',403);
   if (path === '/api/check-in' && method === 'POST') {
     if (env.CHECKIN_RATE_LIMITER) {
       const { success } = await env.CHECKIN_RATE_LIMITER.limit({ key: `admin:${session.user_id}` });
@@ -471,7 +521,7 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && url.pathname !== '/event-public.css' && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

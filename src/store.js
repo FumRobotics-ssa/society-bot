@@ -822,11 +822,16 @@ export class Store {
     }
     return this.one(`${this.ticketSelect()} WHERE t.legacy_code=? LIMIT 1`, input);
   }
-  async checkIn(tokenOrId, actorId) {
+  async checkIn(tokenOrId, actorId, scopedEventId = null) {
     const ticket = await this.getTicket(tokenOrId);
-    if (!ticket) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
+    if (!ticket || (scopedEventId !== null && Number(ticket.event_id) !== Number(scopedEventId))) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
+    if (scopedEventId !== null && !await this.getEventAccess(scopedEventId, actorId)) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
     const r = await this.run(`UPDATE tickets SET checked_in_at=unixepoch(),checked_in_by=? WHERE id=? AND checked_in_at IS NULL
-      AND EXISTS(SELECT 1 FROM orders WHERE id=tickets.order_id AND status='approved')`, Number(actorId), ticket.id);
+      AND EXISTS(SELECT 1 FROM orders WHERE id=tickets.order_id AND status='approved')
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM event_access a JOIN events e ON e.id=a.event_id
+        WHERE a.event_id=? AND a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0))`,
+      Number(actorId), ticket.id, scopedEventId, scopedEventId, Number(actorId));
+    if (scopedEventId !== null && !await this.getEventAccess(scopedEventId, actorId)) throw domainError('NOT_FOUND', 'بلیت پیدا نشد');
     const current = await this.getTicket(ticket.id);
     if (current.order_status !== 'approved') throw domainError('INVALID_TICKET', 'این بلیت تایید نشده یا لغو شده است');
     if (r.meta.changes) await this.audit(actorId, 'checkin', ticket.id, {});
@@ -955,6 +960,35 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async hasEventAccess(userId) {
+    return Boolean(await this.one('SELECT 1 FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0 LIMIT 1', Number(userId)));
+  }
+  async getEventAccess(eventId, userId) {
+    return this.one('SELECT a.role FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.event_id=? AND a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0', Number(eventId), Number(userId));
+  }
+  async listAccessibleEvents(userId) {
+    return this.all('SELECT e.id,e.name,e.active,a.role,a.expires_at FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0 ORDER BY e.id DESC', Number(userId));
+  }
+  async listEventAccess(eventId) {
+    return this.all('SELECT user_id,role,expires_at FROM event_access WHERE event_id=? ORDER BY user_id', Number(eventId));
+  }
+  async grantEventAccess(eventId, userId, role, expiresAt, actorId) {
+    const id = int(eventId, 'شناسه رویداد'), user = int(userId, 'شناسه کاربر');
+    const expiry = int(expiresAt, 'مهلت دسترسی');
+    if (!['manager','checkin'].includes(role) || expiry <= Date.now()/1000 || expiry > Date.now()/1000+366*86400)
+      throw domainError('INVALID_INPUT', 'نقش یا مهلت دسترسی معتبر نیست');
+    if (!await this.getEventSummary(id)) throw domainError('NOT_FOUND', 'رویداد پیدا نشد');
+    await this.db.batch([
+      this.stmt('INSERT INTO event_access(event_id,user_id,role,expires_at,granted_by) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,granted_by=excluded.granted_by',id,user,role,expiry,actorId),
+      this.stmt('INSERT INTO audit_log(actor_id,action,target,details_json) VALUES(?,?,?,?)',actorId,'event.access.grant',String(id),JSON.stringify({user_id:user,role,expires_at:expiry})),
+    ]);
+  }
+  async revokeEventAccess(eventId,userId,actorId) {
+    await this.db.batch([
+      this.stmt('DELETE FROM event_access WHERE event_id=? AND user_id=?',Number(eventId),Number(userId)),
+      this.stmt('INSERT INTO audit_log(actor_id,action,target,details_json) VALUES(?,?,?,?)',actorId,'event.access.revoke',String(eventId),JSON.stringify({user_id:Number(userId)})),
+    ]);
+  }
   async listTelegramAbuseBlocks({ limit = 50, offset = 0 } = {}) {
     return this.all(`SELECT stream_key,username,message_count,repeated_count,blocked_at
       FROM telegram_abuse_blocks WHERE unblocked_at IS NULL

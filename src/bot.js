@@ -194,15 +194,16 @@ export async function handleUpdate(update, env, store) {
   const role = await roleOf(from.id, env, store);
   const isAdmin = role === 'admin' || role === 'owner';
   const isChecker = isAdmin || role === 'checkin';
+  const eventStaff = !isChecker && await store.hasEventAccess(from.id);
   const send = (text, markup = undefined, tag = 'reply', chatId = chat.id) => store.enqueue('sendMessage', { chat_id: chatId, text: String(text).slice(0, MESSAGE_LIMIT), ...(markup ? { reply_markup: markup } : {}) }, `${updateKey}:${tag}`);
   const sendPhoto = (source, caption, markup, options = {}) => store.enqueue('sendPhoto', {
     chat_id: chat.id, ...source, caption, ...(markup ? { reply_markup: markup } : {}), ...options,
   }, `${updateKey}:photo`);
   const answer = (text = '') => callback && store.enqueue('answerCallbackQuery', { callback_query_id: callback.id, text: text.slice(0, 190) }, `${updateKey}:answer`);
   const panel = async () => {
-    if (!isChecker || chat.type !== 'private') return send('🔒 پنل فقط برای افراد مجاز و از گفت‌وگوی خصوصی ربات در دسترس است.');
+    if ((!isChecker && !eventStaff) || chat.type !== 'private') return send('🔒 پنل فقط برای افراد مجاز و از گفت‌وگوی خصوصی ربات در دسترس است.');
     const token = await createLoginCode(store.db, from.id);
-    await send('🔐 ورود به پنل\n\nاین لینک اختصاصی است و مدت کوتاهی اعتبار دارد. آن را برای کسی نفرستید.', { inline_keyboard: [[{ text: 'ورود به پنل مدیریت', url: link(env, `/admin#login=${token}`) }]] });
+    await send('🔐 ورود به پنل\n\nاین لینک اختصاصی است و مدت کوتاهی اعتبار دارد. آن را برای کسی نفرستید.', { inline_keyboard: [[{ text: 'ورود به پنل مدیریت', url: link(env, `${eventStaff ? '/event-team.html' : '/admin'}#login=${token}`) }]] });
   };
   const financePanel = async () => {
     if (chat.type !== 'private') return send('این دستور را در گفت‌وگوی خصوصی با ربات بفرستید.');
@@ -757,7 +758,7 @@ export async function handleUpdate(update, env, store) {
       ]) : isChecker ? commandGuide('پذیرش', [
         ['پنل پذیرش', '/admin'],
         ['راهنمای پذیرش', '/checkin_help'],
-      ]) : '';
+      ]) : eventStaff ? commandGuide('تیم رویداد', [['پنل رویدادهای واگذارشده', '/admin']]) : '';
       return send(paragraphs('📖 راهنمای ربات انجمن', events, account, other, staff), MENU);
     }
     if (command === 'cancel') {
