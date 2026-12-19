@@ -242,6 +242,34 @@ async function api(request, env, store, url) {
     }
     fail('دسترسی ندارید',403);
   }
+  if(path==='/api/gates/events'&&method==='GET'){
+    const rows=session.role==='event_staff'?await store.listAccessibleEvents(session.user_id):await allPages(opts=>store.listEventSummaries(opts));
+    return json(rows.map(({id,name,role})=>({id,name,role:role||session.role})));
+  }
+  const gateRoute=path.match(/^\/api\/gates\/(\d+)\/(manifest|sync|report)$/);
+  if(gateRoute){
+    const [,id,action]=gateRoute;
+    const scoped=session.role==='event_staff';
+    const access=scoped?await store.getEventAccess(id,session.user_id):{role:session.role};
+    if(!access||!await store.getEventSummary(id))fail('رویداد پیدا نشد',404);
+    if(action==='manifest'&&method==='GET'){
+      const entries=(await allPages(opts=>store.listTickets({...opts,eventId:id}))).filter(t=>t.order_status==='approved');
+      const tickets=await Promise.all(entries.map(async t=>({id:t.id,digest:await digest(t.token),checked_in:Boolean(t.checked_in_at)})));
+      return json({event_id:Number(id),expires_at:now()+8*3600,tickets});
+    }
+    if(action==='sync'&&method==='POST'){
+      const data=await body(request,131072);
+      if(!Array.isArray(data.scans)||data.scans.length<1||data.scans.length>100)fail('تعداد اسکن‌ها معتبر نیست');
+      if(env.CHECKIN_RATE_LIMITER&&!(await env.CHECKIN_RATE_LIMITER.limit({key:'gate:'+session.user_id})).success)fail('تعداد درخواست‌ها زیاد است',429);
+      const results=[];
+      for(const scan of data.scans)results.push(await store.recordGateScan(id,session.user_id,scan,scoped));
+      return json(results);
+    }
+    if(action==='report'&&method==='GET'&&['owner','admin','manager'].includes(access.role)){
+      return download(csv(await allPages(opts=>store.listGateScans(id,opts))),'gate-scans.csv','text/csv;charset=utf-8');
+    }
+    fail('دسترسی ندارید',403);
+  }
   if (session.role === 'event_staff') fail('دسترسی شما محدود به رویدادهای واگذارشده است',403);
   if (path === '/api/check-in' && method === 'POST') {
     if (env.CHECKIN_RATE_LIMITER) {
@@ -606,8 +634,9 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js','/event-applications.html','/event-applications.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js','/event-applications.html','/event-applications.js','/gate/','/gate.html','/gate.js','/gate-sw.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
+  if(url.pathname==='/gate/')asset.pathname='/gate.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }
 export async function handleRequest(request, env, ctx = { waitUntil: promise => promise.catch(console.error) }) {

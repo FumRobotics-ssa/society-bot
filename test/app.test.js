@@ -22,6 +22,35 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('gate reconciliation preserves first check-in and records cross-device duplicates',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Gates',capacity:2}),other=await store.saveEvent({name:'Other',capacity:1});
+  await store.upsertUser({id:1,full_name:'Private Participant',phone:'09120000000'});
+  const [ticket]=(await store.reserve(1,event.id,1,'gate-ticket')).tickets;
+  const future=Math.floor(Date.now()/1000)+3600;
+  await store.grantEventAccess(event.id,5,'checkin',future,99);
+  await store.grantEventAccess(event.id,6,'checkin',future,99);
+  const c1=await cookie(db,5),c2=await cookie(db,6),owner=await cookie(db,99);
+  const path='/api/gates/'+event.id,call=(route,auth,method='GET',data)=>request(route,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL},body:data===undefined?undefined:JSON.stringify(data)});
+  assert.equal((await call('/api/gates/'+other.id+'/manifest',c1)).status,404);
+  const manifest=await (await call(path+'/manifest',c1)).json();
+  assert.equal(manifest.tickets.length,1);
+  assert.equal(manifest.tickets[0].digest,await digest(ticket.token));
+  assert.doesNotMatch(JSON.stringify(manifest),/Private Participant|09120000000/);
+  const observed_at=Math.floor(Date.now()/1000);
+  const one={id:crypto.randomUUID(),ticket_id:ticket.id,gate:'East',observed_at};
+  const two={...one,id:crypto.randomUUID(),gate:'West'};
+  const results=await Promise.all([call(path+'/sync',c1,'POST',{scans:[one]}),call(path+'/sync',c2,'POST',{scans:[two]})]);
+  const outcomes=await Promise.all(results.map(r=>r.json()));
+  assert.deepEqual(outcomes.flat().map(x=>x.result).sort(),['accepted','duplicate']);
+  const again=await (await call(path+'/sync',c1,'POST',{scans:[one]})).json();
+  assert.deepEqual(again,outcomes[0]);
+  assert.equal((await call(path+'/report',c1)).status,403);
+  const report=await (await call(path+'/report',owner)).text();
+  assert.match(report,/East/);assert.match(report,/West/);
+  assert.equal((await store.listGateScans(event.id)).length,2);
+});
+
 test('application intake enforces deadline and reviewer event scope',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   const event=await store.saveEvent({name:'Call',capacity:2}),other=await store.saveEvent({name:'Other',capacity:2});

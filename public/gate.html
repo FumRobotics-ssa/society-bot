@@ -1,0 +1,8 @@
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>پذیرش چنددرگاهی</title><link rel="stylesheet" href="/event-public.css"><body><main>
+<h1>پذیرش چنددرگاهی و آفلاین</h1><p id="status" role="status"></p>
+<form id="manifest"><label>رویداد<select id="events" required></select></label><label>نام ورودی<input id="gate" maxlength="60" required></label><button>دریافت فهرست مجاز</button></form>
+<p id="current"></p><form id="scan" hidden><label>لینک QR بلیت<input id="token" autocomplete="off" required></label><button>ثبت اسکن</button></form>
+<button id="camera" hidden>اسکن دوربین</button><video id="video" playsinline hidden width="280"></video>
+<p id="result" role="status"></p><button id="sync">همگام‌سازی اسکن‌ها</button> <button id="clear">پایان کار و پاک کردن فهرست</button>
+<a id="report" hidden download>گزارش اسکن ورودی‌ها</a><p>در حالت آفلاین نتیجهٔ محلی موقت است و ورود تکراری بین دستگاه‌ها پس از اتصال مشخص می‌شود.</p>
+</main><script type="module" src="/gate.js"></script></body></html>

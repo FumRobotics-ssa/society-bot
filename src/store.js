@@ -967,6 +967,29 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async recordGateScan(eventId,actorId,data,scoped=false){
+    if(!data||typeof data!=='object')throw domainError('INVALID_INPUT','اسکن نامعتبر است.');
+    const event=Number(eventId),actor=Number(actorId),id=string(data.id,'شناسه اسکن',36,true),ticket=string(data.ticket_id,'شناسه بلیت',100,true),gate=string(data.gate,'نام ورودی',60,true);
+    if(!/^[a-f0-9-]{36}$/.test(id)||!Number.isSafeInteger(data.observed_at)||data.observed_at<Date.now()/1000-86400||data.observed_at>Date.now()/1000+300)throw domainError('INVALID_INPUT','زمان یا شناسه اسکن معتبر نیست.');
+    const at=data.observed_at;
+    await this.db.batch([
+      this.stmt(`UPDATE tickets SET checked_in_at=unixepoch(),checked_in_by=? WHERE id=? AND checked_in_at IS NULL
+        AND EXISTS(SELECT 1 FROM orders o JOIN events e ON e.id=o.event_id WHERE o.id=tickets.order_id AND o.event_id=? AND o.status='approved' AND e.archived=0)
+        AND NOT EXISTS(SELECT 1 FROM gate_scans WHERE id=?)
+        AND (?=0 OR EXISTS(SELECT 1 FROM event_access WHERE event_id=? AND user_id=? AND expires_at>unixepoch()))`,actor,ticket,event,id,Number(scoped),event,actor),
+      this.stmt(`INSERT OR IGNORE INTO gate_scans(id,event_id,ticket_id,actor_id,gate,observed_at,result)
+        SELECT ?,o.event_id,t.id,?,?,?,CASE WHEN changes()>0 THEN 'accepted' WHEN o.status='approved' AND t.checked_in_at IS NOT NULL THEN 'duplicate' ELSE 'invalid' END
+        FROM tickets t JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id
+        WHERE t.id=? AND o.event_id=? AND e.archived=0 AND (?=0 OR EXISTS(SELECT 1 FROM event_access WHERE event_id=? AND user_id=? AND expires_at>unixepoch()))`,id,actor,gate,at,ticket,event,Number(scoped),event,actor),
+    ]);
+    const row=await this.one('SELECT * FROM gate_scans WHERE id=?',id);
+    if(!row)return {id,result:'invalid'};
+    if(row.actor_id!==actor||row.event_id!==event||row.ticket_id!==ticket||row.gate!==gate||row.observed_at!==at)throw domainError('IDEMPOTENCY_CONFLICT','شناسه اسکن قبلاً استفاده شده است.');
+    return {id,result:row.result};
+  }
+  async listGateScans(eventId,{limit=100,offset=0}={}){
+    return this.all('SELECT id,ticket_id,gate,observed_at,received_at,result FROM gate_scans WHERE event_id=? ORDER BY received_at DESC,id LIMIT ? OFFSET ?',Number(eventId),...paging(limit,offset));
+  }
   async getEventCall(eventId){
     return this.one('SELECT * FROM event_calls WHERE event_id=?',Number(eventId));
   }
