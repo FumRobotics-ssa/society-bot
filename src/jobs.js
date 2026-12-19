@@ -100,7 +100,7 @@ export async function receiveUpdate(env, update) {
   return null;
 }
 export async function processInbox(env, limit = 1, streamKey = null) {
-  const store = new Store(env.DB);
+  const store = new Store(env.DB,{associationName:env.ASSOCIATION_NAME?.trim(),supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   const active = "status IN ('new','processing')";
   const heads = streamKey === null
     ? `SELECT stream_key, MIN(update_id) AS update_id FROM inbox INDEXED BY inbox_stream_active WHERE ${active} GROUP BY stream_key`
@@ -360,7 +360,7 @@ export async function processOutbox(env, limit = 8, lane = null) {
   }
 }
 export async function maintenance(env, at = new Date()) {
-  const store = new Store(env.DB);
+  const store = new Store(env.DB,{associationName:env.ASSOCIATION_NAME?.trim(),supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   await store.expireOrders();
   await store.offerWaitlist();
   await store.queueEventReminders(Math.floor(at.getTime()/1000));

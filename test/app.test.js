@@ -22,6 +22,22 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('configured association displays its own name and disallows university-specific pricing',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  env.ASSOCIATION_NAME='Example <Association>';
+  env.ASSETS={fetch:async()=>new Response(readFileSync(new URL('../public/admin.html',import.meta.url),'utf8'))};
+  const panel=await (await request('/admin')).text();
+  assert.match(panel,/data-organizer>Example &lt;Association&gt;/);
+  assert.doesNotMatch(panel,/href="\/favicon/);
+  const owner=await cookie(db,99);
+  const response=await request('/api/events',{method:'POST',headers:{Cookie:owner,Origin:env.PUBLIC_URL},body:JSON.stringify({name:'Other',capacity:1,pricing_mode:'differentiated'})});
+  assert.equal(response.status,409);
+  await store.upsertUser({id:1});
+  const event=await store.saveEvent({name:'Fixture',capacity:1});
+  const [ticket]=(await store.reserve(1,event.id,1,'brand-fixture')).tickets;
+  assert.match(await (await request('/ticket/'+ticket.token)).text(),/Example &lt;Association&gt;/);
+});
+
 test('gate reconciliation preserves first check-in and records cross-device duplicates',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   const event=await store.saveEvent({name:'Gates',capacity:2}),other=await store.saveEvent({name:'Other',capacity:1});

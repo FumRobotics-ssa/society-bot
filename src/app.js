@@ -47,11 +47,12 @@ function shortTicketCode(value) {
 }
 function qrSvg(url) { const code = qr(0, 'M'); code.addData(url); code.make(); return code.createSvgTag({ cellSize: 4, margin: 16, scalable: true }); }
 function ticketHTML(ticket, env, print = false) {
+  const association=env.ASSOCIATION_NAME?.trim();
   const mapUrl = neshanUrl(ticket.place_map_url);
   const valid = ticket.order_status === 'approved';
   const status = valid ? ticket.checked_in_at ? 'ورود ثبت شده' : 'بلیت معتبر' : 'این بلیت معتبر نیست';
   const statusClass = valid ? ticket.checked_in_at ? 'is-checked-in' : 'is-valid' : 'is-invalid';
-  const brand = `<header class="ticket-brand">
+  const brand = association?`<header class="ticket-brand"><div class="ticket-brand-copy"><strong>${esc(association)}</strong></div></header>`:`<header class="ticket-brand">
       <picture class="ticket-logo-wrap"><source media="print" srcset="/logo.png"><img class="association-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی مشهد" width="76" height="76"></picture>
       <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی مشهد</span></div>
     </header>`;
@@ -71,6 +72,20 @@ function ticketHTML(ticket, env, print = false) {
   return `<article class="ticket">${brand}${details}</article>`;
 }
 function page(content, title = 'بلیت انجمن رباتیک') { return `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png"><link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="shortcut icon" href="/favicon.ico"><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/ticket.css"><body><main>${content}</main><script src="/grid.js" defer></script></body></html>`; }
+async function associationPanel(asset,env,association,method){
+  const response=await env.ASSETS.fetch(new Request(asset));
+  if(!response.ok)return response;
+  const content=(await response.text())
+    .replace('class="admin-page"','class="admin-page association-instance"')
+    .replace(/<!-- original-icons -->[\s\S]*?<!-- \/original-icons -->/,'')
+    .replace(/( data-organizer>)[^<]*/g,(_,tagEnd)=>tagEnd+esc(association))
+    .replace(/<option value="differentiated">[^<]*<\/option>/,'');
+  return html(method==='HEAD'?null:content);
+}
+function brandedTicketPage(content,title,env){
+  const rendered=page(content,title);
+  return html(env.ASSOCIATION_NAME?.trim()?rendered.replace(/<link rel="(?:icon|apple-touch-icon|shortcut icon)"[^>]*>/g,''):rendered);
+}
 function pagination(url) { return { limit: Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100)), offset: Math.max(0, Number(url.searchParams.get('offset')) || 0) }; }
 async function allPages(loader) {
   const rows = [];
@@ -527,7 +542,7 @@ async function api(request, env, store, url) {
     const tickets = await store.listTickets({ eventId, offset, limit });
     const route = `/api/print?eventId=${encodeURIComponent(eventId)}&amp;limit=${limit}&amp;offset=`;
     const nav = `<p class="print-help">صفحه از ردیف ${persianNumber(offset + 1)} تا ${persianNumber(offset + tickets.length)}<br>فقط بلیتهای تایید شده چاپ میشوند<br>برای ذخیره PDF یا چاپ از گزینه چاپ مرورگر استفاده کنید<br>${offset > 0 ? `<a href="${route}${Math.max(0, offset - limit)}">صفحه قبل</a> ` : ''}${tickets.length === limit ? `<a href="${route}${offset + limit}">صفحه بعد</a>` : ''}</p>`;
-    return html(page(nav + tickets.filter(t => t.order_status === 'approved').map(t => ticketHTML(t, env, true)).join(''), 'چاپ بلیت'));
+    return brandedTicketPage(nav + tickets.filter(t => t.order_status === 'approved').map(t => ticketHTML(t, env, true)).join(''), 'چاپ بلیت',env);
   }
   if (path === '/api/broadcast' && method === 'GET') return json(await store.listBroadcasts(pagination(url)));
   if (path === '/api/broadcast/users' && method === 'GET') return json(await store.findBroadcastUsers(url.searchParams.get('search') || ''));
@@ -583,7 +598,7 @@ async function api(request, env, store, url) {
 }
 
 async function route(request, env, ctx) {
-  const url = new URL(request.url), store = new Store(env.DB);
+  const url = new URL(request.url), association=env.ASSOCIATION_NAME?.trim(),store = new Store(env.DB,{associationName:association,supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   if (url.pathname === '/health' && request.method === 'GET') return json({ ok: true, app: 'robotics-society' });
   if (url.pathname === '/telegram' && request.method === 'POST') {
     if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET || !await safeEqual(request.headers.get('X-Telegram-Bot-Api-Secret-Token'), env.WEBHOOK_SECRET)) return json({ error: 'Forbidden' }, 403);
@@ -621,7 +636,7 @@ async function route(request, env, ctx) {
   if (ticket) {
     const row = await store.getTicket(ticket[1]); if (!row || row.token !== ticket[1]) fail('بلیت پیدا نشد', 404);
     if (ticket[2]) return new Response(qrSvg(`${env.PUBLIC_URL.replace(/\/$/, '')}/ticket/${row.token}`), { headers: { 'Content-Type': 'image/svg+xml;charset=utf-8' } });
-    return html(page(ticketHTML(row, env)));
+    return brandedTicketPage(ticketHTML(row,env),association?'بلیت '+association:undefined,env);
   }
   if (url.pathname === '/') return Response.redirect(new URL('/admin', request.url), 302);
   const assets = ['/admin', '/admin.html', '/admin.js', '/finance.js', '/finance.css', '/jalali.js', '/grid.js', '/typography.css', '/style.css', '/ticket.css', '/logo.png', '/logo-white.svg', '/favicon.ico', '/favicon.png', '/favicon-32x32.png', '/favicon-16x16.png', '/apple-touch-icon.png', '/favicon.svg'];
@@ -637,6 +652,7 @@ async function route(request, env, ctx) {
   if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js','/event-applications.html','/event-applications.js','/gate/','/gate.html','/gate.js','/gate-sw.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   if(url.pathname==='/gate/')asset.pathname='/gate.html';
+  if(association&&asset.pathname==='/admin.html')return associationPanel(asset,env,association,request.method);
   return env.ASSETS.fetch(new Request(asset, request));
 }
 export async function handleRequest(request, env, ctx = { waitUntil: promise => promise.catch(console.error) }) {

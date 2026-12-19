@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <title>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</title>
+  <title data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</title>
+  <!-- original-icons -->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="shortcut icon" href="/favicon.ico">
+  <!-- /original-icons -->
   <link rel="stylesheet" href="/typography.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/finance.css">
@@ -21,24 +23,24 @@
   <a id="skip-link" class="skip" href="#login">رفتن به محتوا</a>
   <section id="login" class="login-shell" aria-labelledby="login-title" tabindex="-1">
     <div class="login-card">
-      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن علمی رباتیک دانشگاه فردوسی" width="96" height="96">
-      <span class="eyebrow">پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span>
+      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن علمی رباتیک دانشگاه فردوسی" width="96" height="96" data-association-hidden>
+      <span class="eyebrow" data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span>
       <h1 id="login-title">ورود به پنل مدیریت</h1>
       <p class="muted">در گفت‌وگوی خصوصی با ربات، فرمان <bdi dir="ltr"><code>/admin</code></bdi> را بفرستید و لینک یک‌بارمصرف ورود را باز کنید.</p>
       <p id="login-message" class="login-status" role="status">در حال بررسی ورود شما</p>
       <button id="retry-session" class="button" type="button">بررسی دوبارهٔ ورود</button>
       <small>ورود فقط با لینک یک‌بارمصرف تلگرام برای مدیران ثبت‌شده در ربات امکان‌پذیر است؛ لینک پس از استفاده یا انقضا معتبر نیست.</small>
     </div>
-    <div class="login-art" aria-hidden="true"><div class="ticket-art">انجمن علمی رباتیک<span>دانشگاه فردوسی</span><i>پنل مدیریت رویدادها، پرداخت و بلیت‌ها</i></div></div>
+    <div class="login-art" aria-hidden="true"><div class="ticket-art"><b data-organizer>انجمن علمی رباتیک</b><span data-association-hidden>دانشگاه فردوسی</span><i>پنل مدیریت رویدادها، پرداخت و بلیت‌ها</i></div></div>
   </section>
   <div id="app" class="app" hidden>
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-top">
-        <a href="/admin" class="brand" aria-label="پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی مشهد">
-          <picture class="sidebar-logo-wrap"><source media="(max-width: 900px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="56" height="56"></picture>
+        <a href="/admin" class="brand" aria-labelledby="brand-organizer brand-campus">
+          <picture class="sidebar-logo-wrap" data-association-hidden><source media="(max-width: 900px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="56" height="56"></picture>
           <span class="brand-copy">
-            <span class="brand-title">انجمن علمی رباتیک</span>
-            <span class="brand-sub">دانشگاه فردوسی مشهد</span>
+            <span class="brand-title" id="brand-organizer" data-organizer>انجمن علمی رباتیک</span>
+            <span class="brand-sub" id="brand-campus" data-association-hidden>دانشگاه فردوسی مشهد</span>
             <span id="mobile-nav-current" class="mobile-nav-current">نمای کلی</span>
           </span>
         </a>
@@ -79,7 +81,7 @@
     <main id="content" tabindex="-1">
       <header class="page-header">
         <div>
-          <p class="eyebrow">پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</p>
+          <p class="eyebrow" data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</p>
           <h1 id="page-title" tabindex="-1">نمای کلی</h1>
         </div>
         <div class="page-header-actions">
@@ -780,7 +782,7 @@
         </div>
       </section>
 
-      <footer class="main-footer"><span>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span><span>مدیریت رویداد، پرداخت و پذیرش</span></footer>
+      <footer class="main-footer"><span data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span><span>مدیریت رویداد، پرداخت و پذیرش</span></footer>
     </main>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>

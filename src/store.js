@@ -113,7 +113,7 @@ const mapDbError = (e) => {
 };
 
 export class Store {
-  constructor(db) { this.db = db; }
+  constructor(db,{associationName='',supportContact=''}={}) { this.db = db; this.associationName=associationName;this.supportContact=supportContact|| (associationName?'با مسئول پشتیبانی همین انجمن تماس بگیرید.':SUPPORT_CONTACT); }
   stmt(sql, ...args) { return this.db.prepare(sql).bind(...args); }
   async one(sql, ...args) { return this.stmt(sql, ...args).first(); }
   async all(sql, ...args) { return (await this.stmt(sql, ...args).all()).results || []; }
@@ -470,6 +470,7 @@ export class Store {
     const pendingLimit = v.pending_booking_limit == null || v.pending_booking_limit === ''
       ? null : int(v.pending_booking_limit, 'سقف رزروهای تأییدنشده', capacity);
     const pricingMode = String(v.pricing_mode || 'fixed');
+    if(this.associationName&&pricingMode!=='fixed')throw domainError('INVALID_INPUT','تعرفه عمومی ثابت برای این انجمن قابل تعریف است.');
     if (!['fixed', 'differentiated'].includes(pricingMode)) throw domainError('INVALID_INPUT', 'مدل قیمت‌گذاری معتبر نیست');
     const checkedPrice = value => {
       const amount = Number(value || 0);
@@ -859,7 +860,7 @@ export class Store {
   }
   async expireOrders() {
     const cutoff = Math.floor(Date.now() / 1000);
-    const notice = `⏳ مهلت ارسال رسید برای «%s» تمام شد و جای رزروشده آزاد شد.\n\nاگر مبلغ را واریز کرده‌اید، «پیگیری پرداخت» را بزنید. در صورت اختلال ربات، ${SUPPORT_CONTACT}\n\nاگر هنوز پرداخت نکرده‌اید، می‌توانید از «رویدادها» دوباره برای ثبت‌نام اقدام کنید.`;
+    const notice = `⏳ مهلت ارسال رسید برای «%s» تمام شد و جای رزروشده آزاد شد.\n\nاگر مبلغ را واریز کرده‌اید، «پیگیری پرداخت» را بزنید. در صورت اختلال ربات، ${this.supportContact.replaceAll('%','%%')}\n\nاگر هنوز پرداخت نکرده‌اید، می‌توانید از «رویدادها» دوباره برای ثبت‌نام اقدام کنید.`;
     const [, expired] = await this.db.batch([
       this.stmt(`INSERT INTO outbox(id,method,payload,dedupe_key)
         SELECT 'receipt-expired:' || o.id,'sendMessage',json_object('chat_id',o.user_id,'text',printf(?,e.name),

@@ -85,7 +85,7 @@ export async function runBackup(env, key, at = new Date()) {
       ...tables
     } = snapshot.tables;
     await new Store(env.DB).enqueue('sendDocument', { chat_id: env.BACKUP_CHAT,
-      _documentText: serializeBackup({ ...snapshot, tables }), filename, caption: 'نسخه پشتیبان محرمانه انجمن علمی رباتیک'
+      _documentText: serializeBackup({ ...snapshot, tables }), filename, caption: 'نسخه پشتیبان محرمانه '+(env.ASSOCIATION_NAME||'انجمن علمی رباتیک')
     }, `backup-file:${key}`);
   }
 }
