@@ -58,7 +58,7 @@ ADVANCED_FIELDS = {
     "event_access": "event_id user_id role expires_at granted_by",
     "event_reminders": "event_id user_id sent_for_start",
     "event_certificates": "event_id user_id token holder_name event_name starts_at issued_at revoked_at",
-    "event_waitlist": "id event_id user_id status offered_until",
+    "event_waitlist": "id event_id user_id status offered_until quantity",
     "event_registration_forms": "event_id revision fields_json",
     "order_registration_answers": "order_id form_revision answers_json",
     "event_calls": "event_id enabled closes_at prompt",
@@ -142,6 +142,8 @@ def validate_snapshot(snapshot, include_admins=False):
                     raise ValueError("Restore team orders from an admin/private JSON backup or a full SQL backup")
             if table == "team_registrations" and isinstance(row, dict):
                 row = {**row, "document_prompt_id": None}
+            if table == "event_waitlist" and isinstance(row, dict) and "quantity" not in row:
+                row = {**row, "quantity": 1}
             if table == "tickets" and isinstance(row, dict) and set(row) == OLD_TICKET_FIELDS:
                 row = {**row, "checkin_code": new_checkin_code(reserved_checkin_codes | checkin_codes)}
             elif table == "tickets" and isinstance(row, dict) and set(row) == set(BASE_FIELDS["tickets"].split()):

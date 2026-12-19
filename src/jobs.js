@@ -362,7 +362,7 @@ export async function processOutbox(env, limit = 8, lane = null) {
 export async function maintenance(env, at = new Date()) {
   const store = new Store(env.DB,{associationName:env.ASSOCIATION_NAME?.trim(),supportContact:env.ASSOCIATION_SUPPORT_CONTACT?.trim()});
   await store.expireOrders();
-  await store.offerWaitlist();
+  await store.offerWaitlist(Boolean(env.VERIFICATION_CHAT));
   await store.queueEventReminders(Math.floor(at.getTime()/1000));
   await env.DB.batch([
     env.DB.prepare('DELETE FROM login_codes WHERE expires_at<?').bind(now()),

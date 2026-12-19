@@ -301,8 +301,8 @@ export async function handleUpdate(update, env, store) {
       throw error;
     }
     const { event } = pricing;
-    if ((event.remaining<=0 || (event.remaining===1 && await store.hasOtherWaitlistOffer(event.id,from.id))) && !event.is_paid && !event.team_registration && event.pricing_mode==='fixed' && !pricing.account_required) {
-      return sendEventDetails(event,`ظرفیت تکمیل است. برای ورود به فهرست انتظار: /waitlist ${event.id}\nبرای انصراف: /unwaitlist ${event.id}`,MENU);
+    if (event.remaining-await store.otherWaitlistHold(event.id,from.id)<(event.team_registration?event.team_min_members:1) && (!event.is_paid||env.VERIFICATION_CHAT) && !pricing.account_required) {
+      return sendEventDetails(event,`ظرفیت تکمیل است. برای ورود به فهرست انتظار: /waitlist ${event.id} ${event.team_registration?event.team_min_members:1}\nبرای انصراف: /unwaitlist ${event.id}`,MENU);
     }
     if (pricing.account_required) {
       if (!begin) return sendEventDetails(event, '', { inline_keyboard: [[{ text: 'ثبت‌نام', callback_data: `register:${id}` }]] });
@@ -791,9 +791,10 @@ export async function handleUpdate(update, env, store) {
       return send(rows.length?rows.map(row=>row.name+' · '+({submitted:'در انتظار بررسی',accepted:'پذیرفته شد',rejected:'رد شد'}[row.status])+(row.review_note?' · '+row.review_note:'')).join('\n'):'پرونده‌ای ثبت نشده است.');
     }
     if (command === 'waitlist' || command === 'unwaitlist') {
-      if(chat.type!=='private'||!/^\d+$/.test(arg))return send('دستور را همراه شناسهٔ رویداد در گفت‌وگوی خصوصی بفرستید.');
-      if(command==='unwaitlist'){await store.leaveWaitlist(Number(arg),from.id);return send('از فهرست انتظار خارج شدید.');}
-      const result=await store.joinWaitlist(Number(arg),from.id);
+      if(chat.type!=='private'||!/^\d+(?:\s+\d+)?$/.test(arg))return send('دستور را همراه شناسهٔ رویداد و تعداد نفرات در گفت‌وگوی خصوصی بفرستید.');
+      const [eventId,quantity='1']=arg.split(/\s+/);
+      if(command==='unwaitlist'){await store.leaveWaitlist(Number(eventId),from.id);return send('از فهرست انتظار خارج شدید.');}
+      const result=await store.joinWaitlist(Number(eventId),from.id,Number(quantity),Boolean(env.VERIFICATION_CHAT));
       return send(result.joined?'در فهرست انتظار ثبت شدید.':'فهرست انتظار برای این رویداد یا حساب در دسترس نیست.');
     }
     if (command === 'certificates') {

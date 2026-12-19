@@ -453,7 +453,9 @@ export class Store {
     return this.one(`SELECT e.id,e.name,e.starts_at,e.ends_at,e.registration_closes_at,
       e.price,e.is_paid,e.pricing_mode,e.fum_student_price,e.team_registration,e.active,
       (${REGISTRATION_OPEN}) AS registration_open,
-      e.capacity <= COALESCE((SELECT SUM(quantity) FROM orders WHERE event_id=e.id AND ${OCCUPIED}),0) AS full,
+      e.capacity < (CASE WHEN e.team_registration=1 THEN e.team_min_members ELSE 1 END)
+        + COALESCE((SELECT SUM(quantity) FROM orders WHERE event_id=e.id AND ${OCCUPIED}),0)
+        + COALESCE((SELECT SUM(quantity) FROM event_waitlist WHERE event_id=e.id AND status='offered' AND offered_until>unixepoch()),0) AS full,
       p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,pub.summary
       FROM event_publications pub JOIN events e ON e.id=pub.event_id
       LEFT JOIN places p ON p.id=e.place_id
@@ -1061,39 +1063,42 @@ export class Store {
     return this.all(`SELECT o.id AS order_id,${USER_FULL_NAME} AS full_name,a.answers_json FROM order_registration_answers a
       JOIN orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE o.event_id=? AND o.status='approved' ORDER BY o.created_at`,Number(eventId));
   }
-  async joinWaitlist(eventId,userId) {
+  async joinWaitlist(eventId,userId,quantity=1,allowPaid=false) {
     const id=int(eventId,'شناسه رویداد');
+    quantity=int(quantity,'تعداد',100);
     const existing=await this.one("SELECT id FROM event_waitlist WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",id,userId);
     if(existing)return {joined:true,duplicate:true};
-    const r=await this.run(`INSERT OR IGNORE INTO event_waitlist(event_id,user_id)
-      SELECT e.id,u.id FROM events e JOIN users u ON u.id=? WHERE e.id=? AND ${REGISTRATION_OPEN}
-        AND e.team_registration=0 AND e.is_paid=0 AND e.pricing_mode='fixed' AND u.is_deleted=0 AND u.phone<>''
+    const r=await this.run(`INSERT OR IGNORE INTO event_waitlist(event_id,user_id,quantity)
+      SELECT e.id,u.id,? FROM events e JOIN users u ON u.id=? WHERE e.id=? AND ${REGISTRATION_OPEN}
+        AND (?=1 OR e.is_paid=0) AND u.is_deleted=0 AND u.phone<>''
+        AND ((e.team_registration=0 AND ?<=e.max_per_user) OR (e.team_registration=1 AND ? BETWEEN e.team_min_members AND 3))
         AND NOT EXISTS(SELECT 1 FROM orders WHERE event_id=e.id AND user_id=u.id AND ${OCCUPIED})
-        AND e.capacity<=(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})+
-          (SELECT COUNT(*) FROM event_waitlist WHERE event_id=e.id AND status='offered' AND offered_until>unixepoch())`,userId,id);
+        AND e.capacity<?+(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})+
+          (SELECT COALESCE(SUM(quantity),0) FROM event_waitlist WHERE event_id=e.id AND status='offered' AND offered_until>unixepoch())`,quantity,userId,id,Number(allowPaid),quantity,quantity,quantity);
     return {joined:Boolean(r.meta.changes)};
   }
   async leaveWaitlist(eventId,userId) {
     await this.run("UPDATE event_waitlist SET status='withdrawn' WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",Number(eventId),Number(userId));
   }
-  async hasOtherWaitlistOffer(eventId,userId) {
-    return Boolean(await this.one("SELECT 1 FROM event_waitlist WHERE event_id=? AND user_id<>? AND status='offered' AND offered_until>unixepoch()",Number(eventId),Number(userId)));
+  async otherWaitlistHold(eventId,userId) {
+    return Number((await this.one("SELECT COALESCE(SUM(quantity),0) AS count FROM event_waitlist WHERE event_id=? AND user_id<>? AND status='offered' AND offered_until>unixepoch()",Number(eventId),Number(userId))).count);
   }
-  async offerWaitlist() {
+  async offerWaitlist(allowPaid=false) {
     await this.db.batch([
       this.stmt(`UPDATE event_waitlist SET status='expired' WHERE status='offered' AND offered_until<=unixepoch()`),
       this.stmt(`UPDATE event_waitlist SET status='withdrawn' WHERE status IN ('waiting','offered') AND EXISTS(
-        SELECT 1 FROM events e WHERE e.id=event_waitlist.event_id AND (e.archived=1 OR e.team_registration=1 OR e.is_paid=1 OR e.pricing_mode<>'fixed'))`),
+        SELECT 1 FROM events e WHERE e.id=event_waitlist.event_id AND (e.archived=1 OR
+          (e.team_registration=0 AND event_waitlist.quantity>e.max_per_user) OR (e.team_registration=1 AND event_waitlist.quantity NOT BETWEEN e.team_min_members AND 3)))`),
       this.stmt(`UPDATE event_waitlist SET status='offered',offered_until=unixepoch()+900
         WHERE id IN (SELECT MIN(w.id) FROM event_waitlist w JOIN events e ON e.id=w.event_id JOIN users u ON u.id=w.user_id
           WHERE w.status='waiting' AND u.is_deleted=0 AND ${REGISTRATION_OPEN}
-           AND e.team_registration=0 AND e.is_paid=0 AND e.pricing_mode='fixed'
+           AND (?=1 OR e.is_paid=0)
            AND NOT EXISTS(SELECT 1 FROM event_waitlist a WHERE a.event_id=e.id AND a.status='offered')
-           AND e.capacity>(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})
+           AND e.capacity>=w.quantity+(SELECT COALESCE(SUM(quantity),0) FROM orders WHERE event_id=e.id AND ${OCCUPIED})
            AND NOT EXISTS(SELECT 1 FROM orders WHERE event_id=e.id AND user_id=w.user_id AND ${OCCUPIED})
-          GROUP BY e.id)`),
+          GROUP BY e.id)`,Number(allowPaid)),
       this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
-        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',w.user_id,'text','یک جای خالی برای رویداد «'||e.name||'» تا ۱۵ دقیقه برای شما نگه داشته شد. برای ثبت‌نام: /start getTicket_'||e.id),
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',w.user_id,'text',w.quantity||' جای خالی برای رویداد «'||e.name||'» تا ۱۵ دقیقه برای شما نگه داشته شد. برای ثبت‌نام: /start getTicket_'||e.id),
         'waitlist:'||w.id FROM event_waitlist w JOIN events e ON e.id=w.event_id WHERE w.status='offered' AND w.offered_until>unixepoch()`),
     ]);
   }

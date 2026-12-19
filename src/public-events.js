@@ -86,7 +86,7 @@ ${event.summary ? `<p class="summary">${escape(event.summary)}</p>` : ''}
 </dl>
 ${open ? `<a class="register" href="${escape(eventRegistrationLink(username, event.id))}">ثبت‌نام در تلگرام</a>` : ''}
 ${open && !event.team_registration && event.web_path ? `<p><a href="${escape(event.web_path)}">ثبت‌نام در وب</a></p>` : ''}
-${!open && event.registration_open && event.full && !event.is_paid && !event.team_registration && event.pricing_mode==='fixed' ? `<a class="register" href="${escape(eventRegistrationLink(username,event.id))}">فهرست انتظار در تلگرام</a>` : ''}
+${!open && event.registration_open && event.full ? `<a class="register" href="${escape(eventRegistrationLink(username,event.id))}">فهرست انتظار در تلگرام</a>` : ''}
 ${event.starts_at ? '<p><a href="'+escape(event.calendar_path || '')+'">افزودن به تقویم</a></p>' : ''}`;
   return document(event.name, `${organizer} | ${date} | ${status}`, content);
 }

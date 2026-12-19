@@ -22,6 +22,27 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('paid and team waitlists hold requested seats until the order reservation',async t=>{
+  const {db,store}=fixture();t.after(()=>db.close());
+  for(let id=1;id<=4;id++)await store.upsertUser({id,phone:'09120000000'});
+  const paid=await store.saveEvent({name:'Paid',capacity:1,is_paid:true,price:2000});
+  const first=await store.reserve(1,paid.id,1,'paid-waitlist-first');
+  assert.equal((await store.joinWaitlist(paid.id,2,1,false)).joined,false);
+  assert.equal((await store.joinWaitlist(paid.id,2,1,true)).joined,true);
+  await store.cancelOrder(first.order.id,1);await store.offerWaitlist(true);
+  await assert.rejects(store.reserve(3,paid.id,1,'paid-waitlist-other'),{code:'EVENT_FULL'});
+  const booked=await store.reserve(2,paid.id,1,'paid-waitlist-next');
+  assert.equal(booked.order.status,'reserved');
+  assert.equal((await store.one('SELECT status FROM event_waitlist WHERE event_id=? AND user_id=2',paid.id)).status,'accepted');
+  const team=await store.saveEvent({name:'Team',capacity:3,is_paid:true,price:5000,team_registration:true,team_min_members:2,registration_closes_at:Math.floor(Date.now()/1000)+3600});
+  const draft={id:'waitlist-team',name:'Team A',members_json:'["Leader","Member"]',document_file_id:'pdf'};
+  await store.run("INSERT INTO team_registrations(id,event_id,captain_id,name,members_json,members_ready,document_file_id,document_name) VALUES(?,?,1,?,?,1,?,'design.pdf')",draft.id,team.id,draft.name,draft.members_json,draft.document_file_id);
+  const teamBooking=await store.reserve(1,team.id,2,'team-waitlist-first',null,null,draft);
+  assert.equal((await store.joinWaitlist(team.id,2,2,true)).joined,true);
+  await store.cancelOrder(teamBooking.order.id,1);await store.offerWaitlist(true);
+  assert.equal(await store.otherWaitlistHold(team.id,3),2);
+});
+
 test('configured association displays its own name and disallows university-specific pricing',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   env.ASSOCIATION_NAME='Example <Association>';
