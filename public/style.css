@@ -231,6 +231,7 @@ button:disabled[aria-busy="true"] {
   cursor: wait;
 }
 
+.association-pilot [data-pilot-hidden],
 [hidden] {
   display: none !important;
 }

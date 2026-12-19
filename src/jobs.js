@@ -100,7 +100,7 @@ export async function receiveUpdate(env, update) {
   return null;
 }
 export async function processInbox(env, limit = 1, streamKey = null) {
-  const store = new Store(env.DB);
+  const store = new Store(env.DB, { freeEventsOnly: Boolean(env.PILOT_ASSOCIATION_NAME?.trim()) });
   const active = "status IN ('new','processing')";
   const heads = streamKey === null
     ? `SELECT stream_key, MIN(update_id) AS update_id FROM inbox INDEXED BY inbox_stream_active WHERE ${active} GROUP BY stream_key`

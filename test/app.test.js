@@ -21,6 +21,101 @@ function fixture() {
   return { db, env, store, request };
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
+
+test('association pilot runs a free signup and check-in with its own brand and database', async t => {
+  const first = fixture();
+  const second = fixture();
+  t.after(() => { first.db.close(); second.db.close(); });
+  const { db, env, store, request } = first;
+  env.DEFER_TELEGRAM_JOBS = true;
+  env.PILOT_ASSOCIATION_NAME = 'انجمن نمونه <آزمایش>';
+  second.env.PILOT_ASSOCIATION_NAME = 'انجمن دوم';
+  second.env.PUBLIC_URL = 'https://other.example.test';
+  second.env.WEBHOOK_SECRET = 'b'.repeat(40);
+  env.ASSETS = { fetch: async () => new Response(readFileSync(new URL('../public/admin.html', import.meta.url), 'utf8')) };
+
+  const panel = await request('/admin');
+  assert.equal(panel.status, 200);
+  const markup = await panel.text();
+  assert.match(markup, /<title data-organizer>انجمن نمونه &lt;آزمایش&gt;<\/title>/);
+  assert.match(markup, /class="admin-page association-pilot"/);
+  assert.doesNotMatch(markup, /href="\/favicon/);
+  const head = await request('/admin.html', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+
+  const ownerCookie = await cookie(db, 99);
+  const post = (path, data, auth = ownerCookie) => request(path, {
+    method: 'POST', headers: { Cookie: auth, Origin: env.PUBLIC_URL }, body: JSON.stringify(data),
+  });
+  assert.equal((await second.request('/api/me', { headers: { Cookie: ownerCookie } })).status, 401);
+  for (const options of [{ is_paid: true, price: 5000 }, { pricing_mode: 'differentiated' }, { team_registration: true }]) {
+    const response = await post('/api/events', { name: 'خارج از دامنه پایلوت', capacity: 2, ...options });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'INVALID_INPUT');
+  }
+  const created = await post('/api/events', { name: 'کارگاه نمونه', capacity: 1 });
+  assert.equal(created.status, 201);
+  const event = await created.json();
+  const edited = await request(`/api/events/${event.id}`, {
+    method: 'PATCH', headers: { Cookie: ownerCookie, Origin: env.PUBLIC_URL },
+    body: JSON.stringify({ is_paid: true, price: 5000 }),
+  });
+  assert.equal(edited.status, 409);
+  assert.equal((await store.getEvent(event.id)).price, 0);
+
+  let updateId = 0;
+  const from = { id: 1 };
+  const chat = { id: 1, type: 'private' };
+  const deliver = async update => {
+    const response = await request('/telegram', {
+      method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': env.WEBHOOK_SECRET },
+      body: JSON.stringify({ update_id: ++updateId, ...update }),
+    });
+    assert.equal(response.status, 200);
+    await processInbox(env);
+  };
+  const say = fields => deliver({ message: { from, chat, ...fields } });
+  await say({ text: '/start' });
+  const greeting = await store.one("SELECT payload FROM outbox WHERE method='sendMessage'");
+  assert.match(JSON.parse(greeting.payload).text, /انجمن نمونه/);
+  await say({ text: '/add_account' });
+  await say({ text: 'سارا نمونه' });
+  await say({ contact: { user_id: 2, phone_number: '09123456789' } });
+  assert.equal(await store.getUser(1), null);
+  await say({ contact: { user_id: 1, phone_number: '09123456789' } });
+  assert.equal((await store.getUser(1)).full_name, 'سارا نمونه');
+  assert.equal((await store.getState(1)).step, 'idle');
+  assert.equal(await second.store.getUser(1), null);
+
+  await say({ text: `/start getTicket_${event.id}` });
+  await say({ text: '1' });
+  const quote = JSON.parse((await store.getState(1)).data_json);
+  await deliver({ callback_query: { id: 'confirm', from, message: { chat }, data: `rq:y:${quote.quote_nonce}` } });
+  const [ticket] = await store.listTickets({ eventId: event.id });
+  assert.ok(ticket);
+  assert.equal(ticket.order_status, 'approved');
+  assert.equal((await second.request('/ticket/' + ticket.token)).status, 404);
+  const page = await request('/ticket/' + ticket.token);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /انجمن نمونه &lt;آزمایش&gt;/);
+  assert.doesNotMatch(html, /سارا نمونه|09123456789|فردوسی/);
+
+  await store.setAdmin(5, 'checkin');
+  const checker = await cookie(db, 5);
+  const firstScan = await post('/api/check-in', { token: ticket.token }, checker);
+  assert.equal(firstScan.status, 200);
+  assert.equal((await firstScan.json()).already_checked_in, false);
+  const secondScan = await post('/api/check-in', { token: ticket.token }, checker);
+  assert.equal((await secondScan.json()).already_checked_in, true);
+  const exportPath = `/api/export/confirmed-participants?audienceKey=current:${event.id}`;
+  assert.equal((await request(exportPath, { headers: { Cookie: checker } })).status, 403);
+  const participants = await request(exportPath, { headers: { Cookie: ownerCookie } });
+  assert.equal(participants.status, 200);
+  assert.match(await participants.text(), /سارا نمونه/);
+});
+
 test('team registration keeps another event receipt segregated and issues one ticket for one team fee', async t => {
   const { db, env, store, request } = fixture();
   t.after(() => db.close());

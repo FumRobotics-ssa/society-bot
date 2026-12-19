@@ -113,7 +113,10 @@ const mapDbError = (e) => {
 };
 
 export class Store {
-  constructor(db) { this.db = db; }
+  constructor(db, { freeEventsOnly = false } = {}) {
+    this.db = db;
+    this.freeEventsOnly = freeEventsOnly;
+  }
   stmt(sql, ...args) { return this.db.prepare(sql).bind(...args); }
   async one(sql, ...args) { return this.stmt(sql, ...args).first(); }
   async all(sql, ...args) { return (await this.stmt(sql, ...args).all()).results || []; }
@@ -456,6 +459,8 @@ export class Store {
       : flag(v.is_paid);
     const price = pricingMode === 'differentiated' ? submittedPrice : paid ? submittedPrice : 0;
     const teamRegistration = flag(v.team_registration);
+    if (this.freeEventsOnly && (paid || pricingMode !== 'fixed' || teamRegistration))
+      throw domainError('INVALID_INPUT', 'در پایلوت فقط رویداد رایگان با ثبت‌نام فردی قابل تعریف است.');
     const teamMin = teamRegistration ? int(v.team_min_members, 'حداقل اعضای تیم', Math.min(3, capacity)) : 1;
     if (teamRegistration && (pricingMode !== 'fixed' || price <= 0))
       throw domainError('INVALID_INPUT', 'برای ثبت‌نام تیمی یک مبلغ ثابت و غیرصفر برای کل تیم تعیین کنید');

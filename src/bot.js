@@ -381,8 +381,10 @@ export async function handleUpdate(update, env, store) {
     if (offset) keyboard.push([{ text: 'پیام‌های تازه‌تر', callback_data: `sp:v:${ticket.id}:${Math.max(0, offset - 3)}` }]);
     await send(paragraphs(`💬 تیکت #${ticket.id} · ${ticket.event_name}\nوضعیت: ${SUPPORT_STATUSES[ticket.status]}`, ...history), { inline_keyboard: keyboard });
   };
+  const pilotAssociation = env.PILOT_ASSOCIATION_NAME?.trim();
   const startSignup = (eventId = null) => transition('signup:full_name', {
-    profile: {}, username: from.username || '', ...(eventId ? { registration_event_id: eventId, quick_signup: true } : {}),
+    profile: {}, username: from.username || '', quick_signup: Boolean(eventId || pilotAssociation),
+    ...(eventId ? { registration_event_id: eventId } : {}),
   }, paragraphs('👤 ساخت حساب کاربری', eventId && 'پس از ساخت حساب، ثبت‌نام همین رویداد را ادامه می‌دهید.', FULL_NAME_PROMPT));
   const promptFumStudentNumber = async (eventId = null, chooseStudentTariff = false, event) => transition('fum_student_number',
     { event_id: eventId ? Number(eventId) : null, choose_student_tariff: chooseStudentTariff },
@@ -726,7 +728,7 @@ export async function handleUpdate(update, env, store) {
       if (/^\d+$/.test(eventId)) return await selectEvent(eventId);
       if (arg.startsWith(EVENT_LINK_PREFIX)) return send('⚠️ لینک ثبت‌نام رویداد معتبر نیست.\n\nمی‌توانید رویدادهای فعال را از منوی «رویدادها» ببینید.', MENU);
       if (arg === 'availableEvents') return showEvents();
-      return send('👋 به ربات انجمن علمی رباتیک خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.', MENU);
+      return send(`👋 به ربات ${pilotAssociation || 'انجمن علمی رباتیک'} خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.`, MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
     if (command === 'help') {
@@ -738,7 +740,7 @@ export async function handleUpdate(update, env, store) {
       const account = commandGuide('👤 حساب کاربری', [
         ['ساخت حساب', '/add_account'],
         ['اطلاعات حساب', '/get_account'],
-        ['تکمیل شمارهٔ دانشجویی فردوسی', '/complete_student_info'],
+        ...(pilotAssociation ? [] : [['تکمیل شمارهٔ دانشجویی فردوسی', '/complete_student_info']]),
         ['حذف حساب', '/delete_account'],
       ]);
       const other = commandGuide('سایر دستورها', [
@@ -778,6 +780,7 @@ export async function handleUpdate(update, env, store) {
       return;
     }
     if (command === 'complete_student_info') {
+      if (pilotAssociation) return send(UNKNOWN_COMMAND, MENU);
       const user = await needAccount();
       if (!user) return;
       if (!isFumStudent(user.profile)) return send('ℹ️ در حساب شما وضعیت دانشجویی فردوسی ثبت نشده است. برای رویدادهای دارای تعرفهٔ دانشجویی، قیمت عمومی برای شما اعمال می‌شود.', MENU);
