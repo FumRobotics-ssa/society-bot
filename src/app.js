@@ -375,7 +375,7 @@ async function api(request, env, store, url) {
       if (session.role !== 'owner') fail('فقط مالک می‌تواند پشتیبان کامل مالی تهیه کند', 403);
       await store.audit(session.user_id, 'backup.export_finance', 'database', {});
       return download(
-        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true, includeEventPublications: true }),
+        await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeFinance: true, includeEventPublications: true,includeAdvanced:true }),
         `robotics-society-finance-${backupDate()}.json`,
         'application/json',
       );
@@ -567,7 +567,7 @@ async function api(request, env, store, url) {
   }
   if (path === '/api/backup' && method === 'GET') {
     await store.audit(session.user_id, 'backup.export', 'database', {});
-    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeEventPublications: true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+    return download(await exportBackup(env, { includeEventQuestions: true, includeSupport: true, includeTeams: true, includeEventPublications: true,includeAdvanced:true }), `robotics-society-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
   }
   if (path.startsWith('/api/admins')) {
     if (session.role !== 'owner') fail('فقط مالک میتواند دسترسی مدیران را تغییر دهد', 403);
