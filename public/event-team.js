@@ -38,6 +38,7 @@ async function refresh() {
     const data=await api(path('attendance'));
     $('counts').textContent=data.attended+' حضور از '+data.tickets+' بلیت';
     $('export').href=path('export');
+    $('applications').href='/event-applications.html?event='+event.id;
     $('toggle').textContent=event.active?'توقف ثبت‌نام':'فعال کردن ثبت‌نام';
   }
 }

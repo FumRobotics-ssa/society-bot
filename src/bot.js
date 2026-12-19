@@ -674,6 +674,16 @@ export async function handleUpdate(update, env, store) {
       if (state) {
         const data = stateData(state);
         if (data.last_update_id === update.update_id) return;
+        if(state.step==='application_description'){
+          if(!rawText||rawText.length>2000)return send('شرح پرونده را در یک پیام متنی حداکثر ۲۰۰۰ نویسه‌ای بفرستید.');
+          return transition('application_document',{event_id:data.event_id,description:rawText},'یک PDF حداکثر ۱۰ مگابایتی بفرستید یا «بدون فایل» را تایپ کنید.');
+        }
+        if(state.step==='application_document'){
+          const file=message.document;
+          if(rawText!=='بدون فایل' && (!file||file.mime_type!=='application/pdf'||!Number.isSafeInteger(file.file_size)||file.file_size<=0||file.file_size>10*1024*1024||!file.file_id))return send('فایل PDF معتبر تا ده مگابایت یا «بدون فایل» بفرستید.');
+          const row=await store.submitApplication(data.event_id,from.id,data.description,file?.file_id,updateKey+':application');
+          return transition('idle',{},'پرونده شماره '+row.id+' ثبت شده است. وضعیت از /applications قابل دریافت است.',MENU);
+        }
         if (state.step === 'support_message') {
           const photo = message.photo?.at(-1);
           const document = message.document;
@@ -767,6 +777,18 @@ export async function handleUpdate(update, env, store) {
       return send('👋 به ربات انجمن علمی رباتیک خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.', MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
+    if(command==='apply'){
+      if(chat.type!=='private'||!/^\d+$/.test(arg))return send('دستور /apply را با شناسه رویداد در گفت‌وگوی خصوصی بفرستید.');
+      if(!await needAccount())return;
+      const call=await store.getEventCall(Number(arg));
+      if(!call?.enabled||call.closes_at<=Date.now()/1000||!await store.getEventSummary(Number(arg)))return send('فراخوان در دسترس نیست.');
+      return transition('application_description',{event_id:Number(arg)},call.prompt+'\nشرح پرونده خود را بفرستید.');
+    }
+    if(command==='applications'){
+      if(chat.type!=='private')return send('وضعیت پرونده را در گفت‌وگوی خصوصی مشاهده کنید.');
+      const rows=await store.userApplications(from.id);
+      return send(rows.length?rows.map(row=>row.name+' · '+({submitted:'در انتظار بررسی',accepted:'پذیرفته شد',rejected:'رد شد'}[row.status])+(row.review_note?' · '+row.review_note:'')).join('\n'):'پرونده‌ای ثبت نشده است.');
+    }
     if (command === 'waitlist' || command === 'unwaitlist') {
       if(chat.type!=='private'||!/^\d+$/.test(arg))return send('دستور را همراه شناسهٔ رویداد در گفت‌وگوی خصوصی بفرستید.');
       if(command==='unwaitlist'){await store.leaveWaitlist(Number(arg),from.id);return send('از فهرست انتظار خارج شدید.');}

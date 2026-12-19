@@ -22,6 +22,33 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('application intake enforces deadline and reviewer event scope',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Call',capacity:2}),other=await store.saveEvent({name:'Other',capacity:2});
+  const future=Math.floor(Date.now()/1000)+3600;
+  await store.saveEventCall(event.id,{enabled:true,closes_at:future,prompt:'Explain your project'},99);
+  await store.upsertUser({id:1,phone:'09120000000',full_name:'Applicant'});
+  const from={id:1},chat={id:1,type:'private'};let updateId=60000;
+  const say=fields=>handleUpdate({update_id:++updateId,message:{from,chat,...fields}},env,store);
+  await say({text:'/apply '+event.id});await say({text:'My design'});
+  await say({document:{mime_type:'application/pdf',file_size:200,file_id:'fixture-pdf'}});
+  const [submitted]=await store.listApplications(event.id);
+  assert.equal(submitted.has_file,1);
+  await store.grantEventAccess(other.id,5,'manager',future,99);
+  await store.grantEventAccess(event.id,6,'manager',future,99);
+  const otherCookie=await cookie(db,5),reviewer=await cookie(db,6);
+  const path='/api/events/'+event.id+'/applications';
+  const call=(route,auth,method='GET',data)=>request(route,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL},body:data===undefined?undefined:JSON.stringify(data)});
+  assert.equal((await call(path,otherCookie)).status,404);
+  assert.equal((await call(path+'/'+submitted.id,reviewer,'PATCH',{status:'accepted',note:'Approved'})).status,200);
+  assert.equal((await store.userApplications(1))[0].status,'accepted');
+  assert.equal((await call(path+'/'+submitted.id,reviewer,'PATCH',{status:'rejected',note:'Retry'})).status,409);
+  assert.equal((await store.all("SELECT 1 FROM outbox WHERE dedupe_key LIKE 'application-review:%'")).length,1);
+  await store.saveEventCall(event.id,{enabled:false,closes_at:future,prompt:'Closed'},99);
+  await store.upsertUser({id:2,phone:'09120000001'});
+  await assert.rejects(store.submitApplication(event.id,2,'late',null,'late-apply'),{code:'INVALID_INPUT'});
+});
+
 test('Telegram web link is event-bound and one-use; web bookings share the reservation engine',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   env.PUBLIC_EVENT_ORGANIZER='Fixture';env.PUBLIC_EVENT_BOT_USERNAME='FixtureBot';

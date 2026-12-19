@@ -967,6 +967,49 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async getEventCall(eventId){
+    return this.one('SELECT * FROM event_calls WHERE event_id=?',Number(eventId));
+  }
+  async saveEventCall(eventId,data,actorId){
+    if(typeof data.enabled!=='boolean'||!Number.isSafeInteger(data.closes_at)||data.closes_at<=0||
+      (data.enabled&&data.closes_at<=Date.now()/1000))throw domainError('INVALID_INPUT','مهلت فراخوان معتبر نیست.');
+    if(!await this.getEventSummary(eventId))throw domainError('NOT_FOUND','رویداد پیدا نشد');
+    await this.run('INSERT INTO event_calls(event_id,enabled,closes_at,prompt) VALUES(?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET enabled=excluded.enabled,closes_at=excluded.closes_at,prompt=excluded.prompt',Number(eventId),Number(data.enabled),data.closes_at,string(data.prompt,'متن فراخوان',1000,true));
+    await this.audit(actorId,'event.call.update',eventId);
+    return this.getEventCall(eventId);
+  }
+  async submitApplication(eventId,userId,description,fileId,key){
+    const text=string(description,'شرح پرونده',2000,true);
+    const file=fileId?string(fileId,'شناسه فایل',512,true):null;
+    await this.run(`INSERT OR IGNORE INTO event_applications(event_id,user_id,description,file_id,request_key)
+      SELECT e.id,u.id,?,?,? FROM events e JOIN event_calls c ON c.event_id=e.id JOIN users u ON u.id=?
+      WHERE e.id=? AND e.archived=0 AND c.enabled=1 AND c.closes_at>unixepoch() AND u.is_deleted=0 AND u.phone<>''`,text,file,key,userId,eventId);
+    const row=await this.one('SELECT id,status FROM event_applications WHERE event_id=? AND user_id=?',Number(eventId),Number(userId));
+    if(!row)throw domainError('INVALID_INPUT','مهلت فراخوان گذشته است یا حساب معتبر نیست.');
+    return row;
+  }
+  async userApplications(userId){
+    return this.all('SELECT a.id,e.name,a.status,a.review_note FROM event_applications a JOIN events e ON e.id=a.event_id WHERE a.user_id=? ORDER BY a.id DESC LIMIT 50',Number(userId));
+  }
+  async listApplications(eventId,{limit=100,offset=0}={}){
+    return this.all(`SELECT a.id,a.user_id,${USER_FULL_NAME} AS full_name,a.description,a.file_id IS NOT NULL AS has_file,a.status,a.review_note
+      FROM event_applications a JOIN users u ON u.id=a.user_id WHERE a.event_id=? ORDER BY a.id DESC LIMIT ? OFFSET ?`,Number(eventId),...paging(limit,offset));
+  }
+  async reviewApplication(eventId,applicationId,decision,note,actorId,scoped=false){
+    if(!['accepted','rejected'].includes(decision))throw domainError('INVALID_INPUT','وضعیت بررسی معتبر نیست.');
+    const text=string(note,'نظر بررسی',1000);
+    const [changed]=await this.db.batch([
+      this.stmt(`UPDATE event_applications SET status=?,review_note=?,reviewed_by=?,reviewed_at=unixepoch()
+        WHERE id=? AND event_id=? AND status='submitted' AND (?=0 OR EXISTS(SELECT 1 FROM event_access a
+          WHERE a.event_id=event_applications.event_id AND a.user_id=? AND a.role='manager' AND a.expires_at>unixepoch()))`,decision,text,actorId,Number(applicationId),Number(eventId),Number(scoped),actorId),
+      this.stmt(`INSERT INTO audit_log(actor_id,action,target,details_json) SELECT ?,'application.review',?,? WHERE changes()>0`,actorId,String(applicationId),JSON.stringify({event_id:Number(eventId),decision})),
+      this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',user_id,'text','نتیجه پرونده فراخوان: '||CASE status WHEN 'accepted' THEN 'پذیرفته شد' ELSE 'رد شد' END||char(10)||review_note),'application-review:'||id
+        FROM event_applications a WHERE a.id=? AND a.event_id=? AND a.reviewed_by=? AND a.status=? AND changes()>0 AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.is_deleted=0)`,Number(applicationId),Number(eventId),actorId,decision),
+    ]);
+    if(!changed.meta.changes)throw domainError('INVALID_INPUT','پرونده قبلاً بررسی شده یا در دسترس نیست.');
+    return {ok:true};
+  }
   async getRegistrationForm(eventId) {
     const row=await this.one('SELECT revision,fields_json FROM event_registration_forms WHERE event_id=?',Number(eventId));
     return row?{revision:row.revision,fields:JSON.parse(row.fields_json)}:{revision:0,fields:[]};

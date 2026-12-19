@@ -220,6 +220,28 @@ async function api(request, env, store, url) {
     }
     fail('دسترسی ندارید',403);
   }
+  const applicationRoute=path.match(/^\/api\/events\/(\d+)\/applications(?:\/(settings|\d+)(\/document)?)?$/);
+  if(applicationRoute){
+    const [,id,target,file]=applicationRoute;
+    const scoped=session.role==='event_staff';
+    const manager=['owner','admin'].includes(session.role)||(scoped&&(await store.getEventAccess(id,session.user_id))?.role==='manager');
+    if(!manager||!await store.getEventSummary(id))fail('رویداد پیدا نشد',404);
+    if(!target&&method==='GET')return json(await store.listApplications(id,pagination(url)));
+    if(target==='settings'){
+      if(method==='GET')return json(await store.getEventCall(id)||{enabled:0,prompt:'',closes_at:0});
+      if(method==='PATCH'&&!scoped)return json(await store.saveEventCall(id,await body(request),session.user_id));
+    }
+    if(file&&method==='GET'){
+      const row=await store.one('SELECT file_id FROM event_applications WHERE id=? AND event_id=?',Number(target),Number(id));
+      if(!row?.file_id)fail('فایل پیدا نشد',404);
+      return telegramAttachment(env,row.file_id,true);
+    }
+    if(target&&/^\d+$/.test(target)&&!file&&method==='PATCH'){
+      const data=await body(request);
+      return json(await store.reviewApplication(id,target,data.status,data.note,session.user_id,scoped));
+    }
+    fail('دسترسی ندارید',403);
+  }
   if (session.role === 'event_staff') fail('دسترسی شما محدود به رویدادهای واگذارشده است',403);
   if (path === '/api/check-in' && method === 'POST') {
     if (env.CHECKIN_RATE_LIMITER) {
@@ -584,7 +606,7 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js','/event-web.html','/event-web.js','/event-applications.html','/event-applications.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

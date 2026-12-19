@@ -722,6 +722,7 @@ function eventCard(event, editable) {
     if (state.me?.role === 'owner') actions.append(link('دسترسی تیم', '/event-team.html?event=' + event.id, 'button secondary small'));
     if (state.me?.role === 'owner') actions.append(link('گواهی حضور', '/event-certificates.html?event=' + event.id, 'button secondary small'));
     if(!yes(event.team_registration)) actions.append(link('فرم ثبت‌نام','/event-form.html?event='+event.id,'button secondary small'));
+    actions.append(link('فراخوان و پرونده‌ها','/event-applications.html?event='+event.id,'button secondary small'));
     const editBtn = button('ویرایش', () => editEvent(event, { trigger: editBtn }), 'button small', `ویرایش رویداد ${event.name}`);
     actions.append(editBtn);
 
