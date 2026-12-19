@@ -22,6 +22,33 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('registration form enforces current version and stores answers with the order',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Form fixture',capacity:2});
+  await store.upsertUser({id:1,phone:'09120000000',full_name:'Applicant'});
+  const form=await store.saveRegistrationForm(event.id,[{label:'سال ورود',type:'number',required:true},{label:'شرکت قبلی',type:'yesno',required:false}],99);
+  await assert.rejects(store.reserve(1,event.id,1,'form-missing'),{code:'FORM_CHANGED'});
+  const quote=await store.quoteOrder(1,event.id,1);
+  await assert.rejects(store.reserve(1,event.id,1,'invalid',{...quote,registration_form:{revision:form.revision,answers:['abc','خیر']}}),{code:'INVALID_INPUT'});
+  let updateId=40000;
+  const from={id:1},chat={id:1,type:'private'};
+  const say=text=>handleUpdate({update_id:++updateId,message:{from,chat,text}},env,store);
+  await say('/start getTicket_'+event.id);
+  assert.equal((await store.getState(1)).step,'registration_form');
+  await say('۱۴۰۵');await say('خیر');await say('1');
+  const state=JSON.parse((await store.getState(1)).data_json);
+  assert.equal(state.registration_form.revision,form.revision);
+  await handleUpdate({update_id:++updateId,callback_query:{id:'confirm-form',from,message:{chat},data:'rq:y:'+state.quote_nonce}},env,store);
+  const rows=await store.listRegistrationAnswers(event.id);
+  assert.equal(rows.length,1);
+  assert.deepEqual(JSON.parse(rows[0].answers_json).map(x=>x.answer),['1405','خیر']);
+  const path='/api/events/'+event.id+'/registration-form/export';
+  assert.equal((await request(path)).status,401);
+  assert.match(await (await request(path,{headers:{Cookie:await cookie(db,99)}})).text(),/1405/);
+  await store.saveRegistrationForm(event.id,[{label:'پرسش جدید',type:'text',required:true}],99);
+  await assert.rejects(store.reserve(1,event.id,1,'stale',{...quote,registration_form:{revision:form.revision,answers:['1405','خیر']}}),{code:'FORM_CHANGED'});
+});
+
 test('waitlist grants a temporary last seat to one user and advances on withdrawal',async t=>{
   const {db,store}=fixture();t.after(()=>db.close());
   const event=await store.saveEvent({name:'Limited event',capacity:1});

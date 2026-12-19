@@ -204,6 +204,15 @@ async function api(request, env, store, url) {
       ...(ticket.team_registration ? { team_name: ticket.team_name, team_size: ticket.quantity } : {}) });
   }
   if (session.role === 'checkin') fail('دسترسی شما فقط برای ثبت ورود است', 403);
+  const registrationForm=path.match(/^\/api\/events\/(\d+)\/registration-form(\/export)?$/);
+  if(registrationForm){
+    const [,id,exporting]=registrationForm;
+    if(!await store.getEventSummary(id))fail('رویداد پیدا نشد',404);
+    if(method==='GET' && exporting)return download(csv(await store.listRegistrationAnswers(id),['order_id','full_name','answers_json']),'registration-answers.csv','text/csv;charset=utf-8');
+    if(method==='GET'&&!exporting)return json(await store.getRegistrationForm(id));
+    if(method==='PATCH'&&!exporting)return json(await store.saveRegistrationForm(id,(await body(request)).fields,session.user_id));
+    fail('روش درخواست مجاز نیست',405);
+  }
   const certificates = path.match(/^\/api\/events\/(\d+)\/certificates(?:\/([0-9a-f]{48}))?$/);
   if (certificates) {
     if (session.role !== 'owner') fail('فقط مالک می‌تواند گواهی صادر یا ابطال کند',403);
@@ -546,7 +555,7 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js','/event-form.html','/event-form.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

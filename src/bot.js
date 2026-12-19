@@ -335,6 +335,12 @@ export async function handleUpdate(update, env, store) {
       `تعرفهٔ شما: ${pricingGroupLabel(pricing.pricing_group)}\nقیمت هر بلیت برای شما: ${money(pricing.unit_price)} تومان`,
       pricing.pricing_group === 'fum_student' && STUDENT_RATE_NOTE,
     );
+    const form=await store.getRegistrationForm(event.id);
+    if(form.fields.length) {
+      const field=form.fields[0];
+      await sendEventDetails(event,'پرسش ثبت‌نام: '+field.label+(field.type==='yesno'?' (بله یا خیر)':'')+(!field.required?' · برای رد کردن «-» بفرستید.':''));
+      return store.setState(from.id,'registration_form',{event_id:event.id,revision:form.revision,answers:[],last_update_id:update.update_id});
+    }
     const nextStep = 'تعداد بلیت مورد نظر را وارد کنید.\nبرای انصراف، /cancel را بفرستید.';
     const markup = event.questions_open && await store.getEventQuestionAccess(event.id, from.id)
       ? { inline_keyboard: [[eventQuestionButton(event.id)]] } : undefined;
@@ -610,7 +616,7 @@ export async function handleUpdate(update, env, store) {
             await transition('idle', {}, `ℹ️ ${error.message}`, MENU);
             return answer('ثبت‌نام این رویداد بسته شده است');
           }
-          if (error.code === 'PRICE_CHANGED') {
+          if (error.code === 'PRICE_CHANGED' || error.code === 'FORM_CHANGED') {
             await answer('مبلغ تغییر کرده است');
             await store.setState(from.id, 'idle', { last_update_id: update.update_id });
             return selectEvent(current.event_id);
@@ -699,6 +705,17 @@ export async function handleUpdate(update, env, store) {
           if (!rawText) return send('نام را به‌صورت پیام متنی بفرستید.');
           return await team.text(state.step, data, rawText);
         }
+        if(state.step==='registration_form') {
+          const form=await store.getRegistrationForm(data.event_id);
+          if(form.revision!==data.revision) return selectEvent(data.event_id);
+          const field=form.fields[data.answers.length];
+          if(!field)return selectEvent(data.event_id);
+          const answer=store.validateRegistrationAnswer(field,!field.required&&text==='-'?'':text);
+          const answers=[...data.answers,answer];
+          const next=form.fields[answers.length];
+          if(next)return transition('registration_form',{...data,answers},next.label+(next.type==='yesno'?' (بله یا خیر)':'')+(!next.required?' · برای رد کردن «-» بفرستید.':''));
+          return transition('reserve_quantity',{event_id:data.event_id,registration_form:{revision:form.revision,answers}},'تعداد بلیت مورد نظر را وارد کنید.');
+        }
         if (state.step === 'reserve_quantity') {
           const quote = await store.quoteOrder(from.id, data.event_id, positive(text), configuredStudentNumberLength(env.FUM_STUDENT_NUMBER_LENGTH));
           const quoteNonce = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
@@ -708,7 +725,7 @@ export async function handleUpdate(update, env, store) {
             quote.pricing_group === 'fum_student' && STUDENT_RATE_NOTE,
             'اگر اطلاعات سفارش درست است، «تأیید و رزرو» را بزنید.',
           ), { inline_keyboard: [[{ text: 'تأیید و رزرو', callback_data: `rq:y:${quoteNonce}` }, { text: 'انصراف', callback_data: `rq:n:${quoteNonce}` }]] });
-          await store.setState(from.id, 'reserve_confirm', { ...quote, quote_nonce: quoteNonce, last_update_id: update.update_id });
+          await store.setState(from.id, 'reserve_confirm', { ...quote, registration_form:data.registration_form, quote_nonce: quoteNonce, last_update_id: update.update_id });
           return;
         }
         if (state.step === 'reserve_confirm') {

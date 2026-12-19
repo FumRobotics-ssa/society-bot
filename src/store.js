@@ -624,6 +624,10 @@ export class Store {
     const existing = await this.one('SELECT id,user_id,event_id,quantity FROM orders WHERE request_key=?', key);
     if (existing) return this.existingReservation(existing, userId, eventId, quantity);
     const team = Number(Boolean(teamDraft));
+    const form=team?{revision:0,fields:[]}:await this.getRegistrationForm(eventId);
+    const response=expectedQuote?.registration_form;
+    if(form.fields.length && (!response || response.revision!==form.revision)) throw domainError('FORM_CHANGED','فرم ثبت‌نام تغییر کرده است. دوباره ثبت‌نام کنید.');
+    const answers=form.fields.map((field,i)=>({...field,answer:this.validateRegistrationAnswer(field,response?.answers?.[i])}));
     const quote = await this.quoteOrder(userId, eventId, quantity, exactStudentNumberLength, Boolean(team));
     if (expectedQuote && (expectedQuote.pricing_group !== quote.pricing_group || Number(expectedQuote.unit_price) !== quote.unit_price || Number(expectedQuote.quantity) !== quantity)) {
       throw domainError('PRICE_CHANGED');
@@ -653,21 +657,24 @@ export class Store {
             SELECT ?,?,u.id,e.id,?,?,?,?,CASE WHEN ?>0 THEN unixepoch()+900 ELSE NULL END,?
             FROM events e,users u WHERE e.id=? AND u.id=? AND ${REGISTRATION_OPEN} AND u.is_deleted=0 AND e.team_registration=? AND ${pricingGuard}
               AND (?=0 OR ${PENDING_SEATS}+?<=${PENDING_LIMIT})
+              AND (?=1 OR COALESCE((SELECT revision FROM event_registration_forms WHERE event_id=e.id),0)=?)
               ${team ? `AND u.phone<>'' AND ? BETWEEN e.team_min_members AND 3 AND EXISTS(
                 SELECT 1 FROM team_registrations WHERE id=? AND captain_id=u.id AND event_id=e.id AND order_id IS NULL
                   AND members_ready=1 AND name<>'' AND name=? AND members_json=? AND document_file_id<>'' AND document_file_id=? AND json_array_length(members_json)=?)` : ''}`,
             id, key, quantity, quote.unit_price, quote.pricing_group,
             quote.unit_price > 0 ? 'reserved' : 'approved', quote.unit_price, team,
-            eventId, userId, team, ...pricingValues, quote.unit_price, quantity,
+            eventId, userId, team, ...pricingValues, quote.unit_price, quantity, team,form.revision,
             ...(team ? [quantity, teamDraft.id, teamDraft.name, teamDraft.members_json, teamDraft.document_file_id, quantity] : [])),
           ...(team ? [this.stmt(`UPDATE team_registrations SET order_id=?,document_prompt_id=NULL,updated_at=unixepoch()
             WHERE id=? AND changes()>0`, id, teamDraft.id)] : []),
           this.stmt(`INSERT INTO tickets(id,token,checkin_code,order_id)
             SELECT json_extract(value,'$.id'),json_extract(value,'$.token'),json_extract(value,'$.checkin_code'),? FROM json_each(?)
             WHERE EXISTS(SELECT 1 FROM orders WHERE id=?)`, id, JSON.stringify(tickets), id),
+          ...(answers.length?[this.stmt('INSERT INTO order_registration_answers(order_id,form_revision,answers_json) SELECT id,?,? FROM orders WHERE id=?',form.revision,JSON.stringify(answers),id)]:[]),
         ]);
         if (Number(results[0]?.meta?.changes) !== 1) {
           const event = await this.getEvent(eventId);
+          if(!team && (await this.getRegistrationForm(eventId)).revision!==form.revision) throw domainError('FORM_CHANGED','فرم ثبت‌نام تغییر کرده است. دوباره ثبت‌نام کنید.');
           if (!event?.registration_open) throw domainError('EVENT_INACTIVE', 'این رویداد موجود نیست یا ثبت‌نام آن متوقف شده است');
           if (quote.unit_price > 0) {
             const pending = await this.one(`SELECT ${PENDING_SEATS}+?>${PENDING_LIMIT} AS is_full FROM events e WHERE e.id=?`, quantity, eventId);
@@ -960,6 +967,33 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async getRegistrationForm(eventId) {
+    const row=await this.one('SELECT revision,fields_json FROM event_registration_forms WHERE event_id=?',Number(eventId));
+    return row?{revision:row.revision,fields:JSON.parse(row.fields_json)}:{revision:0,fields:[]};
+  }
+  async saveRegistrationForm(eventId,fields,actorId) {
+    const event=await this.getEvent(eventId);
+    if(!event||event.archived||event.team_registration)throw domainError('INVALID_INPUT','فرم فقط برای رویداد فردی موجود قابل تعریف است.');
+    if(!Array.isArray(fields)||fields.length>5)throw domainError('INVALID_INPUT','حداکثر پنج پرسش مجاز است.');
+    const clean=fields.map(field=>{
+      if(!['text','number','yesno'].includes(field?.type)||typeof field.required!=='boolean')throw domainError('INVALID_INPUT','نوع پرسش معتبر نیست.');
+      return {label:string(field.label,'عنوان پرسش',140,true),type:field.type,required:field.required};
+    });
+    await this.run('INSERT INTO event_registration_forms(event_id,fields_json) VALUES(?,?) ON CONFLICT(event_id) DO UPDATE SET revision=revision+1,fields_json=excluded.fields_json',Number(eventId),JSON.stringify(clean));
+    await this.audit(actorId,'event.form.update',eventId,{count:clean.length});
+    return this.getRegistrationForm(eventId);
+  }
+  validateRegistrationAnswer(field,answer) {
+    const value=typeof answer==='string'?answer.trim():'';
+    if(!value && !field.required)return '';
+    if(!value || value.length>200 || (field.type==='number'&&!/^\d{1,12}$/.test(normalizeDigits(value))) ||
+      (field.type==='yesno'&&!['بله','خیر'].includes(value))) throw domainError('INVALID_INPUT','پاسخ پرسش معتبر نیست.');
+    return field.type==='number'?normalizeDigits(value):value;
+  }
+  async listRegistrationAnswers(eventId) {
+    return this.all(`SELECT o.id AS order_id,${USER_FULL_NAME} AS full_name,a.answers_json FROM order_registration_answers a
+      JOIN orders o ON o.id=a.order_id JOIN users u ON u.id=o.user_id WHERE o.event_id=? AND o.status='approved' ORDER BY o.created_at`,Number(eventId));
+  }
   async joinWaitlist(eventId,userId) {
     const id=int(eventId,'شناسه رویداد');
     const existing=await this.one("SELECT id FROM event_waitlist WHERE event_id=? AND user_id=? AND status IN ('waiting','offered')",id,userId);
