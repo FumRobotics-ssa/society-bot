@@ -22,6 +22,30 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('certificates are issued once for checked-in attendees and can be revoked',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Workshop',capacity:3});
+  await store.upsertUser({id:1,full_name:'Present attendee',phone:'09120000000'});
+  await store.upsertUser({id:2,full_name:'Absent attendee',phone:'09120000001'});
+  const ticket=(await store.reserve(1,event.id,1,'certificate-1')).tickets[0];
+  await store.reserve(2,event.id,1,'certificate-2');
+  await store.checkIn(ticket.token,99);
+  const owner=await cookie(db,99), path='/api/events/'+event.id+'/certificates';
+  const call=(route,method='GET',auth=owner)=>request(route,{method,headers:{Cookie:auth,Origin:env.PUBLIC_URL}});
+  assert.equal((await call(path,'POST','')).status,401);
+  assert.equal((await (await call(path,'POST')).json()).issued,1);
+  assert.equal((await (await call(path,'POST')).json()).issued,0);
+  const [certificate]=await (await call(path)).json();
+  const publicPath='/certificate/'+certificate.token;
+  assert.match(await (await request(publicPath)).text(),/Present attendee/);
+  assert.equal((await request('/certificate/'+'0'.repeat(48))).status,404);
+  await store.undoCheckIn(ticket.token,99);
+  assert.doesNotMatch(await (await request(publicPath)).text(),/Present attendee/);
+  await store.checkIn(ticket.token,99);
+  assert.equal((await call(path+'/'+certificate.token,'DELETE')).status,200);
+  assert.doesNotMatch(await (await request(publicPath)).text(),/Present attendee/);
+});
+
 test('calendar is public only for published events and reminders are opt-in and deduplicated',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   env.PUBLIC_EVENT_ORGANIZER='Association';env.PUBLIC_EVENT_BOT_USERNAME='FixtureBot';

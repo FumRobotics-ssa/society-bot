@@ -720,6 +720,7 @@ function eventCard(event, editable) {
   const actions = el('div', null, 'actions');
   if (editable) {
     if (state.me?.role === 'owner') actions.append(link('دسترسی تیم', '/event-team.html?event=' + event.id, 'button secondary small'));
+    if (state.me?.role === 'owner') actions.append(link('گواهی حضور', '/event-certificates.html?event=' + event.id, 'button secondary small'));
     const editBtn = button('ویرایش', () => editEvent(event, { trigger: editBtn }), 'button small', `ویرایش رویداد ${event.name}`);
     actions.append(editBtn);
 

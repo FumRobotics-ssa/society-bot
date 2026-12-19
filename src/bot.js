@@ -735,6 +735,11 @@ export async function handleUpdate(update, env, store) {
       return send('👋 به ربات انجمن علمی رباتیک خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.', MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
+    if (command === 'certificates') {
+      if(chat.type!=='private') return send('گواهی‌ها را در گفت‌وگوی خصوصی دریافت کنید.');
+      const rows=await store.listUserCertificates(from.id);
+      return send(rows.length?'گواهی‌های حضور شما':'گواهی حضور صادر نشده است.',rows.length?{inline_keyboard:rows.map(row=>[{text:row.event_name.slice(0,60),url:link(env,'/certificate/'+row.token)}])}:undefined);
+    }
     if (command === 'remind' || command === 'unremind') {
       if (chat.type !== 'private' || !/^\d+$/.test(arg)) return send('در گفت‌وگوی خصوصی، شناسهٔ رویداد را بعد از دستور وارد کنید.');
       const enabled=command==='remind';

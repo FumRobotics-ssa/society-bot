@@ -204,6 +204,16 @@ async function api(request, env, store, url) {
       ...(ticket.team_registration ? { team_name: ticket.team_name, team_size: ticket.quantity } : {}) });
   }
   if (session.role === 'checkin') fail('دسترسی شما فقط برای ثبت ورود است', 403);
+  const certificates = path.match(/^\/api\/events\/(\d+)\/certificates(?:\/([0-9a-f]{48}))?$/);
+  if (certificates) {
+    if (session.role !== 'owner') fail('فقط مالک می‌تواند گواهی صادر یا ابطال کند',403);
+    const [,id,token]=certificates;
+    if (!await store.getEventSummary(id)) fail('رویداد پیدا نشد',404);
+    if (method==='GET' && !token) return json(await store.listCertificates(id));
+    if (method==='POST' && !token) return json(await store.issueCertificates(id,session.user_id));
+    if (method==='DELETE' && token) return json(await store.revokeCertificate(id,token,session.user_id));
+    fail('روش درخواست مجاز نیست',405);
+  }
   const publication = path.match(/^\/api\/events\/(\d+)\/publication$/);
   if (publication) {
     if (!publicEventConfig(env)) fail('انتشار صفحهٔ رویداد برای این نمونه تنظیم نشده است', 404);
@@ -497,6 +507,14 @@ async function route(request, env, ctx) {
   }
   if (url.pathname.startsWith('/api/')) return api(request, env, store, url);
   if (request.method !== 'GET' && request.method !== 'HEAD') fail('روش درخواست مجاز نیست', 405);
+  const certificate = url.pathname.match(/^\/certificate\/([0-9a-f]{48})$/);
+  if (certificate) {
+    const row=await store.getCertificate(certificate[1]);
+    const valid=Boolean(row?.valid);
+    const status=row?200:404;
+    const content=valid?`<article class="ticket"><h1>گواهی حضور</h1><p>${esc(row.holder_name)}</p><p>در رویداد «${esc(row.event_name)}» حضور داشته است.</p><p>${esc(row.starts_at ? new Date(row.starts_at).toLocaleDateString('fa-IR',{timeZone:'Asia/Tehran'}) : '')}</p><p>وضعیت استعلام: معتبر</p><p>کد استعلام <bdi>${certificate[1]}</bdi></p></article>`:'<article class="ticket"><h1>گواهی معتبر در دسترس نیست</h1></article>';
+    return html(request.method==='HEAD'?null:page(content,'استعلام گواهی حضور'),status);
+  }
   const publicEvent = url.pathname.match(/^\/event\/([0-9a-f]{32})(\/calendar\.ics)?$/);
   if (publicEvent) {
     const config = publicEventConfig(env);
@@ -526,7 +544,7 @@ async function route(request, env, ctx) {
       'Content-Type': 'font/ttf', 'Content-Length': String(font.byteLength), 'Cache-Control': 'public, max-age=86400',
     } });
   }
-  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
+  if (!kvFont && !['/event-public.css','/event-team.html','/event-team.js','/event-certificates.html','/event-certificates.js'].includes(url.pathname) && !assets.includes(url.pathname) && !/^\/fonts\/(?:Meem-[A-Za-z]+\.ttf|fontawesome-webfont\.woff2)$/.test(url.pathname)) fail('مسیر پیدا نشد', 404);
   const asset = new URL(request.url); if (url.pathname === '/admin') asset.pathname = '/admin.html';
   return env.ASSETS.fetch(new Request(asset, request));
 }

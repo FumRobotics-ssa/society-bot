@@ -960,6 +960,33 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async issueCertificates(eventId,actorId) {
+    const id=int(eventId,'شناسه رویداد');
+    const result=await this.run(`INSERT OR IGNORE INTO event_certificates(event_id,user_id,token,holder_name,event_name,starts_at)
+      SELECT e.id,u.id,lower(hex(randomblob(24))),${USER_FULL_NAME},e.name,e.starts_at
+      FROM events e JOIN orders o ON o.event_id=e.id JOIN users u ON u.id=o.user_id
+      WHERE e.id=? AND e.archived=0 AND o.status='approved' AND o.team_registration=0 AND u.is_deleted=0 AND ${USER_FULL_NAME}<>''
+      AND EXISTS(SELECT 1 FROM tickets t WHERE t.order_id=o.id AND t.checked_in_at IS NOT NULL)`,id);
+    await this.audit(actorId,'certificate.issue',id,{count:result.meta.changes});
+    return {issued:result.meta.changes};
+  }
+  async listCertificates(eventId) {
+    return this.all('SELECT token,holder_name,event_name,starts_at,issued_at,revoked_at FROM event_certificates WHERE event_id=? ORDER BY holder_name,token',Number(eventId));
+  }
+  async listUserCertificates(userId) {
+    return this.all('SELECT token,event_name FROM event_certificates WHERE user_id=? AND revoked_at IS NULL ORDER BY issued_at DESC LIMIT 50',Number(userId));
+  }
+  async revokeCertificate(eventId,token,actorId) {
+    const changed=await this.run('UPDATE event_certificates SET revoked_at=unixepoch() WHERE event_id=? AND token=? AND revoked_at IS NULL',Number(eventId),token);
+    if(changed.meta.changes) await this.audit(actorId,'certificate.revoke',eventId,{token});
+    return {revoked:Boolean(changed.meta.changes)};
+  }
+  async getCertificate(token) {
+    return this.one(`SELECT c.holder_name,c.event_name,c.starts_at,c.issued_at,
+      (c.revoked_at IS NULL AND u.is_deleted=0 AND EXISTS(SELECT 1 FROM orders o JOIN tickets t ON t.order_id=o.id
+        WHERE o.user_id=c.user_id AND o.event_id=c.event_id AND o.status='approved' AND o.team_registration=0 AND t.checked_in_at IS NOT NULL)) AS valid
+      FROM event_certificates c JOIN users u ON u.id=c.user_id WHERE c.token=?`,token);
+  }
   async setEventReminder(eventId,userId,enabled) {
     const id=int(eventId,'شناسه رویداد');
     if (!enabled) {
