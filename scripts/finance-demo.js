@@ -43,7 +43,7 @@ if (loginOnly) {
   try {
     const marker = await db.prepare("SELECT marker FROM _finance_demo_marker WHERE marker='siahe-finance-demo-v1'").first().catch(() => null);
     if (!marker) {
-      console.error('Error: Target database is not a siahe finance demo database.');
+      console.error('Error: Target database is not a Robotics Society finance demo database.');
       process.exit(1);
     }
     const token = await createLoginCode(db, ownerId);

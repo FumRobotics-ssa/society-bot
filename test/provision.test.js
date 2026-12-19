@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {parseEnv} from 'node:util';
 
 test('association provisioning separates secrets and database paths and prevents collisions',t=>{
-  const root=mkdtempSync(join(tmpdir(),'siahe-registry-'));
+  const root=mkdtempSync(join(tmpdir(),'robotics-society-registry-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const script=fileURLToPath(new URL('../scripts/provision-association.js',import.meta.url));
   const create=(slug,host,bot,port)=>spawnSync(process.execPath,[script,root,slug,'Association '+slug,host,bot,'99',String(port)],{encoding:'utf8',env:{...process.env,ASSOCIATION_BOT_TOKEN:'123456789:fixtureABC'}});

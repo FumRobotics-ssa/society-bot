@@ -13,7 +13,7 @@ const schema = readdirSync(new URL('../migrations/', import.meta.url)).filter(na
 test('advanced private backup restores certificates, form answers, calls and gate records without restoring permissions or sessions',async t=>{
   const db=createDatabase();db.exec(schema);
   const restored=createDatabase();restored.exec(schema);
-  const directory=mkdtempSync(join(tmpdir(),'siahe-advanced-restore-'));
+  const directory=mkdtempSync(join(tmpdir(),'robotics-society-advanced-restore-'));
   t.after(()=>{db.close();restored.close();rmSync(directory,{recursive:true,force:true});});
   const store=new Store(db),event=await store.saveEvent({name:'Recovery',capacity:1});
   await store.upsertUser({id:1,phone:'09120000000',full_name:'Applicant'});
