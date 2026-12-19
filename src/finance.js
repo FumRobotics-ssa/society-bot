@@ -1090,11 +1090,32 @@ export class FinanceStore {
       can_verify_without_ticket: row.unit_price > 0 && ['pending', 'expired', 'rejected', 'cancelled'].includes(row.status) && row.verified_at == null,
       can_match: inLedger,
       can_refund: inLedger && refundable > 0n,
+      can_cancel_refunded: row.status === 'approved' && row.matched_at != null && row.actual_amount_toman != null &&
+        refunded === actualOrExpected,
       can_approve_expired: row.unit_price > 0 && row.status === 'expired',
       can_review_pending: row.unit_price > 0 && row.status === 'pending' && Number(row.expires_at || 0) > this.now(),
     };
   }
 
+  async cancelRefundedOrder(rawOrderId, actorId) {
+    const orderId=String(rawOrderId);
+    const nowSec=this.now();
+    const [changed]=await this.db.batch([
+      this.stmt(`UPDATE orders SET status='cancelled',updated_at=? WHERE id=? AND status='approved' AND unit_price>0
+        AND NOT EXISTS(SELECT 1 FROM tickets WHERE order_id=orders.id AND checked_in_at IS NOT NULL)
+        AND EXISTS(SELECT 1 FROM finance_order_cash f WHERE f.order_id=orders.id AND f.matched_at IS NOT NULL
+          AND f.actual_amount_toman IS NOT NULL AND f.actual_amount_toman=COALESCE((
+            SELECT SUM(r.amount_toman) FROM finance_entries r WHERE r.order_id=orders.id AND r.kind='refund'
+              AND NOT EXISTS(SELECT 1 FROM finance_entries v WHERE v.reverses_id=r.id)),0))`,nowSec,orderId),
+      this.stmt(`UPDATE finance_order_cash SET verified_at=COALESCE(verified_at,?),verified_by=COALESCE(verified_by,?),
+        revision=revision+1,updated_at=?,updated_by=? WHERE order_id=? AND changes()>0`,nowSec,actorId,nowSec,actorId,orderId),
+      this.stmt(`INSERT INTO finance_audit(actor_id,action,target_id,before_json,after_json,created_at)
+        SELECT ?,'order.cancel_refunded',?,'{"status":"approved"}','{"status":"cancelled"}',? WHERE changes()>0`,actorId,orderId,nowSec),
+    ]);
+    if (!changed.meta.changes && !await this.one("SELECT 1 FROM finance_audit WHERE action='order.cancel_refunded' AND target_id=? LIMIT 1",orderId))
+      fail('لغو فقط پس از تطبیق مالی، استرداد کامل و پیش از ثبت ورود ممکن است',409);
+    return {cancelled:true,duplicate:!changed.meta.changes};
+  }
   async updateOrderCash(rawOrderId, data, actorId) {
     if (typeof rawOrderId !== 'string' || !ORDER_ID_RE.test(rawOrderId)) fail('شناسه سفارش معتبر نیست');
     const nowSec = this.now();

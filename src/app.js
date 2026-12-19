@@ -237,6 +237,8 @@ async function api(request, env, store, url) {
   if (path.startsWith('/api/finance/')) {
     if (!isFinanceEnabled(env)) fail('بخش امور مالی فعال نیست', 404);
     const finance = new FinanceStore(env.DB);
+    const refundCancellation=path.match(/^\/api\/finance\/orders\/([a-zA-Z0-9_-]+)\/cancel-refunded$/);
+    if(refundCancellation && method==='POST') return json(await finance.cancelRefundedOrder(refundCancellation[1],session.user_id));
     if (path === '/api/finance/summary' && method === 'GET') return json(await finance.summary(url.searchParams));
     if (path === '/api/finance/entries' && method === 'GET') return json(await finance.listEntries(url.searchParams));
     if (path === '/api/finance/entries' && method === 'POST') {

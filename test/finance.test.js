@@ -453,6 +453,36 @@ test('auth, role enforcement, feature gate, revocation, /finance bot command, an
   assert.equal((await store.one('SELECT COUNT(*) AS n FROM login_codes')).n, codesBefore);
 });
 
+test('full reconciled refund cancels unused tickets once while preserving received cash',async t=>{
+  const {db,store,request}=fixture();t.after(()=>db.close());
+  const event=await store.saveEvent({name:'Refund fixture',capacity:1,is_paid:true,price:100000});
+  await store.upsertUser({id:1});
+  const {order}=await store.reserve(1,event.id,1,'refund-cancel');
+  await store.submitReceipt(order.id,1,'receipt');await store.reviewOrder(order.id,true,99);
+  const auth=await cookie(db,99);
+  const path='/api/finance/orders/'+order.id+'/cancel-refunded';
+  const call=()=>request(path,{method:'POST',headers:{Cookie:auth,Origin:'https://example.test'},body:'{}'});
+  assert.equal((await call()).status,409);
+  const at=Math.floor(Date.now()/1000);
+  await store.run("INSERT INTO finance_accounts(id,name,kind,created_by) VALUES(2,'Bank','bank',99)");
+  await store.run("INSERT INTO finance_order_cash(order_id,account_id,received_at,actual_amount_toman,reference,matched_at,matched_by) VALUES(?,2,?,100000,'bank-ref',?,99)",order.id,at,at);
+  await store.run("INSERT INTO finance_entries(id,kind,amount_toman,account_id,event_id,order_id,category,booked_at,reference,note,created_by) VALUES(?, 'refund',100000,2,?,?,'refund',?,'refund-ref','returned',99)",crypto.randomUUID(),event.id,order.id,at);
+  const [ticket]=await store.getTicketsByOrder(order.id);
+  await store.checkIn(ticket.token,99);
+  assert.equal((await call()).status,409);
+  await store.undoCheckIn(ticket.token,99);
+  const responses=await Promise.all([call(),call()]);
+  assert.ok(responses.every(r=>r.status===200));
+  assert.deepEqual((await Promise.all(responses.map(r=>r.json()))).map(x=>x.duplicate).sort(),[false,true]);
+  assert.equal((await store.getOrder(order.id)).status,'cancelled');
+  assert.ok((await store.one('SELECT verified_at FROM finance_order_cash WHERE order_id=?',order.id)).verified_at);
+  assert.equal((await store.getEvent(event.id)).remaining,1);
+  assert.equal((await store.all("SELECT 1 FROM finance_audit WHERE action='order.cancel_refunded'")).length,1);
+  const detail=await new FinanceStore(db).getOrderDetail(order.id);
+  assert.equal(detail.amount_toman,'100000');
+  assert.equal(detail.refunded_toman,'100000');
+  assert.equal(detail.refundable_toman,'0');
+});
 test('idempotency, conflict, concurrent refunds, CAS revision, unmatch, and validation', async t => {
   const { db, store, request } = fixture();
   t.after(() => db.close());
