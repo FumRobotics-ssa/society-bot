@@ -22,6 +22,30 @@ function fixture() {
 }
 async function cookie(db, userId) { const session = await exchangeLogin(db, await createLoginCode(db, userId)); return SESSION_COOKIE + '=' + session.token; }
 
+test('calendar is public only for published events and reminders are opt-in and deduplicated',async t=>{
+  const {db,store,env,request}=fixture();t.after(()=>db.close());
+  env.PUBLIC_EVENT_ORGANIZER='Association';env.PUBLIC_EVENT_BOT_USERNAME='FixtureBot';
+  const start=new Date(Date.now()+3600000).toISOString();
+  const event=await store.saveEvent({name:'Workshop, test',capacity:2,starts_at:start,description:'Internal note'});
+  const published=await store.publishEvent(event.id,'');
+  const route='/event/'+published.slug+'/calendar.ics';
+  const response=await request(route);
+  assert.equal(response.status,200);const calendar=await response.text();
+  assert.match(calendar,/BEGIN:VCALENDAR/);assert.match(calendar,/SUMMARY:Workshop\\, test/);assert.doesNotMatch(calendar,/Internal note/);
+  await store.upsertUser({id:1,phone:'09120000000'});
+  await store.upsertUser({id:2,phone:'09120000001'});
+  assert.equal(await store.setEventReminder(event.id,2,true),false);
+  await store.reserve(1,event.id,1,'calendar-1');
+  assert.equal(await store.setEventReminder(event.id,1,true),true);
+  const epoch=Math.floor(Date.now()/1000);
+  await store.queueEventReminders(epoch);await store.queueEventReminders(epoch);
+  assert.equal((await store.all("SELECT * FROM outbox WHERE dedupe_key LIKE 'reminder:%'")).length,1);
+  await store.setEventReminder(event.id,1,false);
+  await store.queueEventReminders(epoch);
+  assert.equal((await store.all("SELECT * FROM outbox WHERE dedupe_key LIKE 'reminder:%'")).length,0);
+  await store.unpublishEvent(event.id);assert.equal((await request(route)).status,404);
+});
+
 test('event team roles isolate registration, attendance, export and existing sessions', async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   const first=await store.saveEvent({name:'First',capacity:2});

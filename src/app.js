@@ -7,7 +7,7 @@ import { notifyOrder } from './bot.js';
 import { FinanceStore, isFinanceEnabled } from './finance.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
 import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
-import { publicEventConfig, renderPublicEvent, renderUnavailableEvent } from './public-events.js';
+import { publicEventConfig, renderPublicEvent, renderUnavailableEvent, eventCalendar } from './public-events.js';
 
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json;charset=utf-8', ...headers } });
 const html = (text, status = 200) => new Response(text, { status, headers: { 'Content-Type': 'text/html;charset=utf-8' } });
@@ -497,12 +497,17 @@ async function route(request, env, ctx) {
   }
   if (url.pathname.startsWith('/api/')) return api(request, env, store, url);
   if (request.method !== 'GET' && request.method !== 'HEAD') fail('روش درخواست مجاز نیست', 405);
-  const publicEvent = url.pathname.match(/^\/event\/([0-9a-f]{32})$/);
+  const publicEvent = url.pathname.match(/^\/event\/([0-9a-f]{32})(\/calendar\.ics)?$/);
   if (publicEvent) {
     const config = publicEventConfig(env);
     const event = config && await store.getPublicEvent(publicEvent[1]);
+    if (publicEvent[2]) {
+      const calendar = event && eventCalendar(event,new URL('/event/'+publicEvent[1],env.PUBLIC_URL).href);
+      if (!calendar) fail('تقویم پیدا نشد',404);
+      return new Response(request.method==='HEAD'?null:calendar,{headers:{'Content-Type':'text/calendar;charset=utf-8','Content-Disposition':'attachment; filename="event.ics"'}});
+    }
     if (request.method === 'HEAD') return html(null, event ? 200 : 404);
-    return event ? html(renderPublicEvent(event, config)) : html(renderUnavailableEvent(), 404);
+    return event ? html(renderPublicEvent({...event,calendar_path:url.pathname+'/calendar.ics'}, config)) : html(renderUnavailableEvent(), 404);
   }
   const ticket = url.pathname.match(/^\/ticket\/([a-f0-9]{64})(\/qr\.svg)?$/);
   if (ticket) {

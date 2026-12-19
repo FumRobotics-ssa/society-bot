@@ -177,6 +177,7 @@ export async function notifyOrder(order, env, store, key = `order:${order.id}`, 
         `🎫 نام رویداد: ${order.event_name || 'رویداد'}\n${approvedMessage}`,
         orderText(order, false),
         'برای دیدن بلیت و کد QR، دکمهٔ بلیت را بزنید.',
+        order.event_id && `برای فعال کردن یادآوری: /remind ${order.event_id}\nبرای لغو: /unremind ${order.event_id}`,
       ),
       reply_markup: { inline_keyboard: ticketButtons }
     }, `${key}:approved:${start}`);
@@ -734,6 +735,12 @@ export async function handleUpdate(update, env, store) {
       return send('👋 به ربات انجمن علمی رباتیک خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.', MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
+    if (command === 'remind' || command === 'unremind') {
+      if (chat.type !== 'private' || !/^\d+$/.test(arg)) return send('در گفت‌وگوی خصوصی، شناسهٔ رویداد را بعد از دستور وارد کنید.');
+      const enabled=command==='remind';
+      const ok=await store.setEventReminder(Number(arg),from.id,enabled);
+      return send(ok?(enabled?'یادآوری فعال شد.':'یادآوری لغو شد.'):'برای یادآوری باید ثبت‌نام تأییدشده داشته باشید.');
+    }
     if (command === 'help') {
       const events = commandGuide('🎫 رویدادها و بلیت‌ها', [
         ['رویدادهای فعال', '/available_events'],

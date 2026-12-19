@@ -960,6 +960,33 @@ export class Store {
     }
   }
   async listAdmins() { return this.all('SELECT * FROM admins ORDER BY user_id'); }
+  async setEventReminder(eventId,userId,enabled) {
+    const id=int(eventId,'شناسه رویداد');
+    if (!enabled) {
+      await this.db.batch([
+        this.stmt('DELETE FROM event_reminders WHERE event_id=? AND user_id=?',id,userId),
+        this.stmt("DELETE FROM outbox WHERE status='pending' AND dedupe_key LIKE ?",'reminder:'+id+':'+userId+':%'),
+      ]);
+      return true;
+    }
+    const result=await this.run(`INSERT OR IGNORE INTO event_reminders(event_id,user_id)
+      SELECT e.id,? FROM events e WHERE e.id=? AND e.archived=0 AND EXISTS(
+        SELECT 1 FROM orders WHERE event_id=e.id AND user_id=? AND status='approved')`,userId,id,userId);
+    return Boolean(result.meta.changes || await this.one('SELECT 1 FROM event_reminders WHERE event_id=? AND user_id=?',id,userId));
+  }
+  async queueEventReminders(at) {
+    await this.db.batch([
+      this.stmt(`INSERT OR IGNORE INTO outbox(id,method,payload,dedupe_key)
+        SELECT lower(hex(randomblob(16))),'sendMessage',json_object('chat_id',r.user_id,'text','یادآوری رویداد «'||e.name||'» تا کمتر از ۲۴ ساعت دیگر برگزار می‌شود. برای جزئیات به بلیت‌های من مراجعه کنید. /unremind '||e.id),
+        'reminder:'||e.id||':'||r.user_id||':'||e.starts_at
+        FROM event_reminders r JOIN events e ON e.id=r.event_id JOIN users u ON u.id=r.user_id
+        WHERE e.archived=0 AND u.is_deleted=0 AND unixepoch(e.starts_at)>? AND unixepoch(e.starts_at)<=?
+          AND COALESCE(r.sent_for_start,'')<>e.starts_at AND EXISTS(SELECT 1 FROM orders o WHERE o.event_id=e.id AND o.user_id=r.user_id AND o.status='approved')`,at,at+86400),
+      this.stmt(`UPDATE event_reminders SET sent_for_start=(SELECT starts_at FROM events WHERE id=event_id)
+        WHERE EXISTS(SELECT 1 FROM events e JOIN outbox o ON o.dedupe_key='reminder:'||e.id||':'||event_reminders.user_id||':'||e.starts_at
+          WHERE e.id=event_reminders.event_id)`),
+    ]);
+  }
   async hasEventAccess(userId) {
     return Boolean(await this.one('SELECT 1 FROM event_access a JOIN events e ON e.id=a.event_id WHERE a.user_id=? AND a.expires_at>unixepoch() AND e.archived=0 LIMIT 1', Number(userId)));
   }

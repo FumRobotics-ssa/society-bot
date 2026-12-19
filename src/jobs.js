@@ -292,6 +292,14 @@ export async function processOutbox(env, limit = 8, lane = null) {
         }
       } else {
         payload = JSON.parse(job.payload);
+        const reminder = job.dedupe_key?.match(/^reminder:(\d+):(\d+):(.+)$/);
+        if (reminder && !await env.DB.prepare(`SELECT 1 FROM event_reminders r JOIN events e ON e.id=r.event_id JOIN users u ON u.id=r.user_id
+          WHERE r.event_id=? AND r.user_id=? AND e.starts_at=? AND e.archived=0 AND u.is_deleted=0
+          AND unixepoch(e.starts_at)>unixepoch() AND EXISTS(SELECT 1 FROM orders o WHERE o.event_id=r.event_id AND o.user_id=r.user_id AND o.status='approved')`)
+          .bind(Number(reminder[1]),Number(reminder[2]),reminder[3]).first()) {
+          await env.DB.prepare("UPDATE outbox SET status='cancelled',lease_until=0 WHERE id=? AND lease_until=?").bind(job.id,job.lease_until).run();
+          continue;
+        }
         if ((editingPoster || payload._optionalPoster) && now() - job.created_at > 120) {
           const error = new Error('Event poster job expired');
           error.permanent = true;
@@ -349,6 +357,7 @@ export async function processOutbox(env, limit = 8, lane = null) {
 export async function maintenance(env, at = new Date()) {
   const store = new Store(env.DB);
   await store.expireOrders();
+  await store.queueEventReminders(Math.floor(at.getTime()/1000));
   await env.DB.batch([
     env.DB.prepare('DELETE FROM login_codes WHERE expires_at<?').bind(now()),
     env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at<?').bind(now()),
