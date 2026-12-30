@@ -1224,6 +1224,47 @@ test('Cloudflare app mode limits only authenticated Telegram ingress', async t =
   assert.equal(await db.prepare('SELECT count(*) FROM inbox').first('count(*)'), 0);
 });
 
+test('one Cloudflare webhook drains the admin reply behind a burst without waiting for cron', async t => {
+  const { db, env, store } = fixture();
+  t.after(() => db.close());
+  env.HOSTING_MODE = 'cloudflare';
+  for (let index = 0; index < 8; index++) {
+    await store.enqueue('sendMessage', { chat_id: index + 10, text: 'Older reply' }, 'older-reply:' + index);
+  }
+  await db.prepare('UPDATE outbox SET available_at=unixepoch()-1').run();
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const background = [];
+  const response = await worker.fetch(new Request(env.PUBLIC_URL + '/telegram', {
+    method: 'POST',
+    headers: { 'X-Telegram-Bot-Api-Secret-Token': env.WEBHOOK_SECRET },
+    body: JSON.stringify({ update_id: 50001, message: { from: { id: 99 }, chat: { id: 99, type: 'private' }, text: '/admin' } }),
+  }), env, { waitUntil: task => background.push(task) });
+  assert.equal(response.status, 200);
+  await Promise.all(background);
+
+  assert.equal(send.mock.calls.length, 9);
+  const reply = JSON.parse(send.mock.calls.at(-1).arguments[1].body);
+  assert.match(reply.reply_markup.inline_keyboard[0][0].url, /^https:\/\/example\.test\/admin#login=/);
+  assert.equal((await store.one("SELECT status FROM outbox WHERE dedupe_key='update:50001:reply'")).status, 'sent');
+});
+
+test('the interactive outbox finishes its current send without claiming after the deadline', async t => {
+  const { db, env, store } = fixture();
+  t.after(() => db.close());
+  await store.enqueue('sendMessage', { chat_id: 1, text: 'First' }, 'first');
+  await store.enqueue('sendMessage', { chat_id: 2, text: 'Second' }, 'second');
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const send = t.mock.method(globalThis, 'fetch', async () => {
+    t.mock.timers.setTime(start + 16_000);
+    return Response.json({ ok: true });
+  });
+  await processOutbox(env, 12, 'interactive', start + 16_000);
+  assert.equal(send.mock.calls.length, 1);
+  assert.equal((await store.one("SELECT COUNT(*) AS n FROM outbox WHERE status='sent'")).n, 1);
+  assert.equal((await store.one("SELECT COUNT(*) AS n FROM outbox WHERE status='pending' AND attempts=0")).n, 1);
+});
+
 test('automatic deployment uses the Arvan relay and limits its authenticated Telegram API only', async t => {
   const rate = t.mock.fn(async () => ({ success: false }));
   const env = { BOT_TOKEN: 'fixture', ARVAN_RELAY_TOKEN: 'fixture', TELEGRAM_RELAY_RATE: { limit: rate } };

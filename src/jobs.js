@@ -232,8 +232,10 @@ async function sendTelegram(method, env, timeout, body, headers) {
   return result.result;
 }
 const outboxLanes = new Set(['interactive', 'media', 'poster', 'bulk']);
+const interactiveBatchSize = 12;
+const interactiveClaimWindowMs = 16_000;
 
-export async function processOutbox(env, limit = 8, lane = null) {
+export async function processOutbox(env, limit = 8, lane = null, startBefore = Infinity) {
   if (lane !== null && !outboxLanes.has(lane)) throw new Error('Unknown outbox lane');
   const laneFilter = lane === null ? '' : 'AND queue_lane=?';
   const laneArgs = lane === null ? [] : [lane];
@@ -244,7 +246,7 @@ export async function processOutbox(env, limit = 8, lane = null) {
   ) < ?` : '';
   const backpressure = env.OUTBOX_BACKPRESSURE && (lane === null || lane === 'bulk')
     ? `AND (method<>'__broadcast' OR ${outboxHasRoom})` : '';
-  for (let i = 0; i < limit && !env.JOBS_STOPPING?.(); i++) {
+  for (let i = 0; i < limit && Date.now() < startBefore && !env.JOBS_STOPPING?.(); i++) {
     const at = now();
     // An expired send lease can mean Telegram already received a receipt or a campaign message.
     const job = await env.DB.prepare(`WITH pending AS (
@@ -391,11 +393,13 @@ export async function maintenance(env, at = new Date()) {
   }
 }
 export async function runJobs(env, { maintenance: maintain = false, inboxLimit = 1, streamKey = null, bulkLimit = 1 } = {}) {
+  // Leave time for an in-flight Telegram send and its final database write before the HTTP Worker stops.
+  const interactiveStartBefore = maintain ? Infinity : Date.now() + interactiveClaimWindowMs;
   if (maintain) await maintenance(env);
   await processInbox(env, inboxLimit, streamKey);
   if (env.QUEUE_LANES) {
     await Promise.all([
-      processOutbox(env, 4, 'interactive'), processOutbox(env, 1, 'media'),
+      processOutbox(env, interactiveBatchSize, 'interactive', interactiveStartBefore), processOutbox(env, 1, 'media'),
       processOutbox(env, 1, 'poster'), processOutbox(env, bulkLimit, 'bulk'),
     ]);
     return;
