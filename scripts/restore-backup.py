@@ -21,7 +21,7 @@ spec.loader.exec_module(legacy)
 BASE_FIELDS = {
     "users": "id username first_name last_name phone profile_json is_deleted created_at updated_at full_name",
     "places": "id name address capacity created_at map_url",
-    "events": "id name description place_id capacity max_per_user is_paid price pricing_mode fum_student_price payment_instructions starts_at ends_at active archived created_at updated_at poster_url confirmation_message registration_closes_at pending_booking_limit team_registration team_min_members fum_student_entrance_year",
+    "events": "id name description place_id capacity max_per_user is_paid price pricing_mode fum_student_price payment_instructions starts_at ends_at active archived created_at updated_at poster_url confirmation_message registration_closes_at pending_booking_limit team_registration team_min_members fum_student_entrance_year attendance_mode meeting_url",
     "orders": "id request_key user_id event_id quantity unit_price pricing_group status expires_at receipt_file_id receipt_type receipt_key reviewed_by reviewed_at created_at updated_at team_registration receipt_prompt_id fum_student_entrance_year",
     "tickets": "id token checkin_code legacy_code order_id checked_in_at checked_in_by created_at",
     "admins": "user_id role created_at",
@@ -133,7 +133,8 @@ def validate_snapshot(snapshot, include_admins=False):
                     row = {**row, "registration_closes_at": None}
                 if "pending_booking_limit" not in row:
                     row = {**row, "pending_booking_limit": None}
-                row = {"team_registration": 0, "team_min_members": 1, "fum_student_entrance_year": None, **row}
+                row = {"team_registration": 0, "team_min_members": 1, "fum_student_entrance_year": None,
+                       "attendance_mode": "in_person", "meeting_url": "", **row}
             if table == "event_question_settings" and isinstance(row, dict) and "max_questions" not in row:
                 row = {**row, "max_questions": 3}
             if table == "orders" and isinstance(row, dict):

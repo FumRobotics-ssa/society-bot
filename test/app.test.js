@@ -189,6 +189,64 @@ test('a cohort event created in the panel uses the saved entrance year for web r
   assert.equal(order.unit_price, 25000);
 });
 
+test('online events show their format publicly and reveal the current meeting link on approved tickets', async t => {
+  const { db, store, env, request } = fixture();
+  t.after(() => db.close());
+  env.PUBLIC_EVENT_ORGANIZER = 'Fixture';
+  env.PUBLIC_EVENT_BOT_USERNAME = 'FixtureBot';
+  const auth = await cookie(db, 99);
+  const write = (route, method, data) => request(route, {
+    method, headers: { Origin: env.PUBLIC_URL, Cookie: auth }, body: JSON.stringify(data),
+  });
+  const place = await store.savePlace({ name: 'سالن', address: 'نشانی سالن', capacity: 10 });
+  const draft = { name: 'کارگاه آنلاین', capacity: 5, place_id: place.id, attendance_mode: 'online',
+    starts_at: '2027-01-03T17:00:00+03:30', is_paid: true, price: 25000 };
+  for (const invalid of ['javascript:alert(1)', 'http://example.test/meeting', 'https://user:password@example.test/meeting']) {
+    assert.equal((await write('/api/events', 'POST', { ...draft, meeting_url: invalid })).status, 409);
+  }
+  const response = await write('/api/events', 'POST', draft);
+  assert.equal(response.status, 201);
+  const event = await response.json();
+  assert.equal(event.place_id, null);
+  assert.equal(event.meeting_url, '');
+  const eventApi = '/api/events/' + event.id;
+
+  const publication = await store.publishEvent(event.id, '');
+  const publicPath = '/event/' + publication.slug;
+  const webPath = '/api/web-registration/' + publication.slug;
+  await store.upsertUser({ id: 1, phone: '09120000000' });
+  const reservation = await store.reserve(1, event.id, 1, 'online-fixture');
+  const ticketPath = '/ticket/' + reservation.tickets[0].token;
+  const meetingUrl = 'https://meet.example.test/session?code=private-1';
+  assert.equal((await write(eventApi, 'PATCH', { meeting_url: meetingUrl })).status, 200);
+  const page = await (await request(publicPath)).text();
+  assert.match(page, /نوع برگزاری[\s\S]*آنلاین/);
+  assert.doesNotMatch(page, /private-1|نشانی سالن/);
+  const calendar = await (await request(publicPath + '/calendar.ics')).text();
+  assert.match(calendar, /LOCATION:آنلاین/);
+  assert.doesNotMatch(calendar, /private-1/);
+  const web = await (await request(webPath)).json();
+  assert.equal(web.attendance_mode, 'online');
+  assert.equal(Object.hasOwn(web, 'meeting_url'), false);
+  assert.doesNotMatch(await (await request(ticketPath)).text(), /private-1|ورود به جلسهٔ آنلاین/);
+
+  await store.submitReceipt(reservation.order.id, 1, 'receipt', 'photo', 'online-receipt');
+  await store.reviewOrder(reservation.order.id, true, 99);
+  const ticket = await request(ticketPath);
+  assert.equal(ticket.headers.get('Cache-Control'), 'no-store');
+  assert.match(await ticket.text(), /private-1.*ورود به جلسهٔ آنلاین/);
+  assert.equal(await write(eventApi, 'PATCH', { meeting_url: '' }).then(r => r.status), 200);
+  assert.match(await (await request(ticketPath)).text(), /لینک جلسه هنوز اعلام نشده است/);
+  assert.equal(await write(eventApi, 'PATCH', { meeting_url: 'https://meet.example.test/private-2' }).then(r => r.status), 200);
+  const updated = await (await request(ticketPath)).text();
+  assert.match(updated, /private-2/);
+  assert.doesNotMatch(updated, /private-1/);
+  const physical = await (await write(eventApi, 'PATCH', { attendance_mode: 'in_person', place_id: place.id })).json();
+  assert.equal(physical.meeting_url, '');
+  assert.match(await (await request(ticketPath)).text(), /نشانی سالن/);
+  assert.doesNotMatch(await (await request(ticketPath)).text(), /private-2/);
+});
+
 test('registration form enforces current version and stores answers with the order',async t=>{
   const {db,store,env,request}=fixture();t.after(()=>db.close());
   const event=await store.saveEvent({name:'Form fixture',capacity:2});

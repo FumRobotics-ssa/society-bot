@@ -603,6 +603,26 @@ test('the event message receives its poster in place and reuses it until a panel
   assert.equal((await f.store.one("SELECT status FROM outbox WHERE dedupe_key='receipt:fixture:photo'")).status, 'pending');
 });
 
+test('online events can be created in the bot and send approved attendees to their ticket page', async t => {
+  const f = setup();
+  t.after(() => f.db.close());
+  const command = '/add_event\nدورهٔ مجازی\n-\nمعرفی\n-\nخیر\n-\n۱\n-\nآنلاین | ۱۲ | https://meet.example.test/online-fixture';
+  await handleUpdate(f.message(command, { from: { id: 99 }, chat: { id: 99, type: 'private' } }), f.env, f.store);
+  const [event] = await f.store.listEvents();
+  assert.equal(event.attendance_mode, 'online');
+  assert.equal(event.capacity, 12);
+  await f.store.upsertUser({ id: 1, phone: '09123456789' });
+  await f.send('/start getTicket_' + event.id);
+  await f.send('۱');
+  const quote = JSON.parse((await f.store.getState(1)).data_json);
+  await f.click('rq:y:' + quote.quote_nonce);
+  const replies = (await f.store.all("SELECT payload FROM outbox WHERE method='sendMessage'")).map(row => JSON.parse(row.payload));
+  assert.ok(replies.some(reply => reply.text.includes('برگزاری آنلاین')));
+  assert.ok(replies.some(reply => reply.text.includes('برای دیدن لینک جلسه، صفحهٔ بلیت را باز کنید.')
+    && new URL(reply.reply_markup.inline_keyboard[0][0].url).pathname.startsWith('/ticket/')));
+  assert.ok(replies.every(reply => !JSON.stringify(reply).includes('meet.example.test')));
+});
+
 test('the bot collects a missing entrance year before showing a cohort price', async t => {
   const f = setup();
   t.after(() => f.db.close());

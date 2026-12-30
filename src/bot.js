@@ -117,11 +117,12 @@ function eventText(event, { forAdmin = false, includeDescription = true } = {}) 
     : event.is_paid && Number(event.price) > 0 ? `🎫 ${event.team_registration ? 'هزینهٔ کل تیم' : 'قیمت هر بلیت'}: ${money(event.price)} تومان` : '🎫 ثبت‌نام رایگان است.';
   const address = event.address || event.place_address;
   const mapUrl = neshanUrl(event.place_map_url);
+  const venue = event.attendance_mode === 'online'
+    ? ['💻 برگزاری آنلاین', 'لینک جلسه پس از تأیید ثبت‌نام در صفحهٔ بلیت در دسترس است.']
+    : [`📍 مکان: ${event.place_name || 'اعلام نشده'}`, address ? `نشانی: ${address}` : '', mapUrl ? `موقعیت در نشان: ${mapUrl}` : ''];
   const schedule = [
     `🕒 ${formatEventSchedule(event.starts_at, event.ends_at) || 'زمان برگزاری اعلام نشده'}`,
-    `📍 مکان: ${event.place_name || 'اعلام نشده'}`,
-    address ? `نشانی: ${address}` : '',
-    mapUrl ? `موقعیت در نشان: ${mapUrl}` : '',
+    ...venue,
   ].filter(Boolean).join('\n');
   const registration = [
     forAdmin ? `شناسه: ${event.id}` : '',
@@ -137,6 +138,7 @@ function orderText(order, prefixName = true) {
   const amount = orderAmount(order);
   return paragraphs(
     prefixName && `🎫 نام رویداد: ${order.event_name || 'رویداد'}`,
+    order.attendance_mode === 'online' && '💻 برگزاری آنلاین',
     `وضعیت: ${STATUS[order.status] || order.status}\nشناسه سفارش: ${order.id}`,
     order.team_registration ? `تیم: ${order.team_name}\nتعداد اعضا: ${money(order.quantity)}\nمبلغ کل تیم: ${money(amount)} تومان`
       : `گروه تعرفه: ${pricingGroupLabel(order.pricing_group, { entranceYear: order.fum_student_entrance_year })}\nقیمت هر بلیت: ${money(order.unit_price)} تومان\nتعداد بلیت: ${order.quantity}\nمبلغ کل: ${money(amount)} تومان`,
@@ -177,7 +179,9 @@ export async function notifyOrder(order, env, store, key = `order:${order.id}`, 
       text: paragraphs(
         `🎫 نام رویداد: ${order.event_name || 'رویداد'}\n${approvedMessage}`,
         orderText(order, false),
-        'برای دیدن بلیت و کد QR، دکمهٔ بلیت را بزنید.',
+        order.attendance_mode === 'online'
+          ? 'برای دیدن لینک جلسه، صفحهٔ بلیت را باز کنید.'
+          : 'برای دیدن بلیت و کد QR، دکمهٔ بلیت را بزنید.',
         order.event_id && `برای فعال کردن یادآوری: /remind ${order.event_id}\nبرای لغو: /unremind ${order.event_id}`,
       ),
       reply_markup: { inline_keyboard: ticketButtons }
@@ -227,7 +231,7 @@ export async function handleUpdate(update, env, store) {
   const showEvents = async (offset = 0) => {
     const events = await store.listEvents({ activeOnly: true, limit: 20, offset });
     if (!events.length) return send('📅 فعلاً ثبت‌نام هیچ رویدادی باز نیست.', MENU);
-    const buttons = events.map(e => [{ text: String(e.name).slice(0, 70), callback_data: `e:${e.id}` }]);
+    const buttons = events.map(e => [{ text: `${e.attendance_mode === 'online' ? 'آنلاین · ' : ''}${e.name}`.slice(0, 70), callback_data: `e:${e.id}` }]);
     if (events.length === 20) buttons.push([{ text: 'صفحه بعد', callback_data: `le:${offset + 20}` }]);
     if (offset > 0) buttons.push([{ text: 'صفحه قبل', callback_data: `le:${Math.max(0, offset - 20)}` }]);
     await send('📅 رویدادهای فعال\n\nبرای دیدن جزئیات و رزرو بلیت، رویداد را انتخاب کنید.', { inline_keyboard: buttons });
@@ -482,7 +486,7 @@ export async function handleUpdate(update, env, store) {
       `کد سفارش: ${order.id}`, `شناسه کاربر: ${order.user_id}`, `نام و نام خانوادگی: ${displayName(order) || 'ثبت نشده'}`,
     ].join('\n'), [
       `نام رویداد: ${order.event_name || 'نامشخص'}`,
-      order.place_name ? `مکان: ${String(order.place_name).slice(0, 120)}` : '',
+      order.attendance_mode === 'online' ? 'نوع برگزاری: آنلاین' : order.place_name ? `مکان: ${String(order.place_name).slice(0, 120)}` : '',
       order.place_address ? `نشانی: ${String(order.place_address).slice(0, 160)}` : '',
     ].filter(Boolean).join('\n'), `${price}\nمبلغ کل مورد انتظار: ${money(orderAmount(order))} تومان`);
     await store.enqueue(type === 'photo' ? 'sendPhoto' : 'sendDocument', { chat_id: env.VERIFICATION_CHAT, [type]: order.receipt_file_id, caption: receiptCaption.slice(0, 1000), reply_markup: { inline_keyboard: [[{ text: 'تأیید پرداخت', callback_data: `r:${order.id}:y` }, { text: 'رد درخواست', callback_data: `r:${order.id}:n` }]] } }, `receipt:${order.id}:${order.receipt_file_id}`);
@@ -1000,13 +1004,22 @@ export async function handleUpdate(update, env, store) {
     }
     if (command === 'add_event') {
       const parts = arg.split(/\r?\n\s*-\s*\r?\n/).map(x => x.trim());
-      if (![5, 8].includes(parts.length)) return send('📅 ثبت رویداد\n\nبرای رویداد رایگان، پنج بخش اول را بفرستید.\n\n/add_event\nنام رویداد\n-\nتوضیحات\n-\nپرداخت دارد؟ (بله یا خیر)\n-\nسقف بلیت هر نفر\n-\nشناسهٔ مکان\n-\nقیمت هر بلیت به تومان\n-\nراهنمای پرداخت\n-\nتاریخ و زمان رویداد');
+      if (![5, 8].includes(parts.length)) return send('📅 ثبت رویداد\n\nبرای رویداد رایگان، پنج بخش اول را بفرستید.\n\n/add_event\nنام رویداد\n-\nتوضیحات\n-\nپرداخت دارد؟ (بله یا خیر)\n-\nسقف بلیت هر نفر\n-\nشناسهٔ مکان یا «آنلاین | ظرفیت | لینک جلسه»\n-\nقیمت هر بلیت به تومان\n-\nراهنمای پرداخت\n-\nتاریخ و زمان رویداد');
       const paid = yes(parts[2]);
       if (paid && parts.length !== 8) return send('برای رویداد دارای هزینه، قیمت بلیت، راهنمای پرداخت و زمان را هم وارد کنید.');
-      const placeId = positive(parts[4]);
-      const place = (await store.listPlaces()).find(p => Number(p.id) === placeId);
-      if (!place) return send('مکان پیدا نشد. شناسهٔ مکان را بررسی کنید.');
-      const event = await store.saveEvent({ name: name(parts[0]), description: parts[1], is_paid: paid, max_per_user: positive(parts[3]), place_id: placeId, capacity: place.capacity, price: paid ? positive(parts[5]) : 0, payment_instructions: parts[6] || '', starts_at: parts[7] || '', active: 1 });
+      let venue;
+      if (parts[4].startsWith('آنلاین')) {
+        const online = /^آنلاین\s*\|\s*([^|]+?)(?:\s*\|\s*(.+))?$/.exec(parts[4]);
+        if (!online) return send('برای رویداد آنلاین، «آنلاین | ظرفیت» یا «آنلاین | ظرفیت | لینک جلسه» را در بخش مکان بفرستید.');
+        venue = { attendance_mode: 'online', capacity: positive(online[1].trim()), meeting_url: online[2] || '' };
+      } else {
+        const placeId = positive(parts[4]);
+        const place = (await store.listPlaces()).find(p => Number(p.id) === placeId);
+        if (!place) return send('مکان پیدا نشد. شناسهٔ مکان را بررسی کنید.');
+        venue = { place_id: placeId, capacity: place.capacity };
+      }
+      const event = await store.saveEvent({ name: name(parts[0]), description: parts[1], is_paid: paid, max_per_user: positive(parts[3]),
+        ...venue, price: paid ? positive(parts[5]) : 0, payment_instructions: parts[6] || '', starts_at: parts[7] || '', active: 1 });
       await store.audit(from.id, 'create_event', String(event.id), {});
       return send(paragraphs('✅ رویداد ثبت شد.', eventText(event, { forAdmin: true }), `برای گرفتن لینک ثبت‌نام، /event_link ${event.id} را بفرستید.`));
     }

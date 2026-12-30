@@ -108,6 +108,14 @@ export function neshanUrl(value) {
     return url.href;
   } catch { return ''; }
 }
+
+export function onlineMeetingUrl(value) {
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return '';
+  try {
+    const url = new URL(value);
+    return url.username || url.password || url.href.length > 2000 ? '' : url.href;
+  } catch { return ''; }
+}
 const paging = (limit, offset) => [Math.min(int(limit, 'تعداد', 1000), 1000), Math.max(0, Number.isSafeInteger(Number(offset)) ? Number(offset) : 0)];
 const mapDbError = (e) => {
   for (const code of Object.keys(ERRORS).sort((a, b) => b.length - a.length)) if (String(e.message).includes(code)) return domainError(code);
@@ -452,7 +460,7 @@ export class Store {
       RETURNING slug,published,summary`, int(id, 'شناسه رویداد'));
   }
   async getPublicEvent(slug) {
-    return this.one(`SELECT e.id,e.name,e.starts_at,e.ends_at,e.registration_closes_at,
+    return this.one(`SELECT e.id,e.name,e.starts_at,e.ends_at,e.registration_closes_at,e.attendance_mode,
       e.price,e.is_paid,e.pricing_mode,e.fum_student_price,e.fum_student_entrance_year,e.team_registration,e.active,
       (${REGISTRATION_OPEN}) AS registration_open,
       e.capacity < (CASE WHEN e.team_registration=1 THEN e.team_min_members ELSE 1 END)
@@ -466,8 +474,13 @@ export class Store {
   async saveEvent(data, id = null) {
     const old = id ? await this.getEvent(int(id, 'شناسه رویداد')) : null;
     if (id && !old) throw domainError('NOT_FOUND', 'رویداد پیدا نشد');
-    const v = { active: 1, max_per_user: 1, is_paid: 0, price: 0, team_min_members: 1, ...(old || {}), ...data };
-    const placeId = v.place_id ? int(v.place_id, 'شناسه مکان') : null;
+    const v = { active: 1, max_per_user: 1, is_paid: 0, price: 0, team_min_members: 1, attendance_mode: 'in_person', ...(old || {}), ...data };
+    const attendanceMode = v.attendance_mode;
+    if (!['in_person', 'online'].includes(attendanceMode)) throw domainError('INVALID_INPUT', 'نوع برگزاری رویداد معتبر نیست');
+    const rawMeetingUrl = attendanceMode === 'online' ? string(v.meeting_url, 'لینک جلسه', 2000) : '';
+    const meetingUrl = onlineMeetingUrl(rawMeetingUrl);
+    if (rawMeetingUrl && !meetingUrl) throw domainError('INVALID_INPUT', 'لینک جلسه باید یک نشانی معتبر با https:// باشد');
+    const placeId = attendanceMode === 'in_person' && v.place_id ? int(v.place_id, 'شناسه مکان') : null;
     const place = placeId ? await this.one('SELECT * FROM places WHERE id=?', placeId) : null;
     if (placeId && !place) throw domainError('NOT_FOUND', 'مکان پیدا نشد');
     const capacity = int(v.capacity ?? place?.capacity, 'ظرفیت', 1000000);
@@ -511,14 +524,15 @@ export class Store {
       throw domainError('INVALID_INPUT', 'برای ثبت‌نام تیمی تاریخ شروع یا مهلت ثبت‌نام رویداد را مشخص کنید');
     const values = [string(v.name, 'نام رویداد', 200, true), string(v.description, 'توضیحات', 3500), placeId, capacity,
       teamRegistration ? 3 : int(v.max_per_user, 'سقف هر نفر', 100), paid, price, pricingMode, fumStudentPrice, fumStudentEntranceYear,
-      string(v.payment_instructions, 'دستور پرداخت', 1500), startsAt, endsAt, posterUrl, flag(v.active), registrationClosesAt, pendingLimit, teamRegistration, teamMin];
+      string(v.payment_instructions, 'دستور پرداخت', 1500), startsAt, endsAt, posterUrl, flag(v.active), registrationClosesAt, pendingLimit, teamRegistration, teamMin,
+      attendanceMode, meetingUrl];
     const settings = data.question_settings === undefined ? null : questionSettingsValues(data.question_settings);
     const event = id
       ? this.stmt(`UPDATE events SET name=?,description=?,place_id=?,capacity=?,max_per_user=?,is_paid=?,price=?,
-        pricing_mode=?,fum_student_price=?,fum_student_entrance_year=?,payment_instructions=?,starts_at=?,ends_at=?,poster_url=?,active=?,registration_closes_at=?,pending_booking_limit=?,team_registration=?,team_min_members=?,updated_at=unixepoch()
+        pricing_mode=?,fum_student_price=?,fum_student_entrance_year=?,payment_instructions=?,starts_at=?,ends_at=?,poster_url=?,active=?,registration_closes_at=?,pending_booking_limit=?,team_registration=?,team_min_members=?,attendance_mode=?,meeting_url=?,updated_at=unixepoch()
         WHERE id=?${settings ? ' AND archived=0' : ''}`, ...values, Number(id))
-      : this.stmt(`INSERT INTO events(name,description,place_id,capacity,max_per_user,is_paid,price,pricing_mode,fum_student_price,fum_student_entrance_year,payment_instructions,starts_at,ends_at,poster_url,active,registration_closes_at,pending_booking_limit,team_registration,team_min_members)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...values);
+      : this.stmt(`INSERT INTO events(name,description,place_id,capacity,max_per_user,is_paid,price,pricing_mode,fum_student_price,fum_student_entrance_year,payment_instructions,starts_at,ends_at,poster_url,active,registration_closes_at,pending_booking_limit,team_registration,team_min_members,attendance_mode,meeting_url)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...values);
     let saved, savedSettings;
     try {
       if (settings) {
@@ -598,7 +612,7 @@ export class Store {
   orderSelect() {
     return `SELECT o.*,e.name AS event_name,e.description AS event_description,e.payment_instructions,e.starts_at,
       ${QUESTION_WINDOW} AS questions_open,
-      e.is_paid,e.price,e.capacity,e.max_per_user,p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,
+      e.is_paid,e.price,e.capacity,e.max_per_user,e.attendance_mode,p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,
       u.first_name,u.last_name,u.phone,u.username,${USER_FULL_NAME} AS full_name,
       tr.name AS team_name,tr.members_json AS team_members,tr.document_name AS team_document_name
       FROM orders o JOIN events e ON e.id=o.event_id
@@ -832,16 +846,18 @@ export class Store {
     if (!r.meta.changes && order.status !== 'cancelled') throw domainError('CANNOT_CANCEL', 'امکان لغو این رزرو وجود ندارد');
     return order;
   }
-  ticketSelect() {
+  ticketSelect(includeMeeting = false) {
+    const meeting = includeMeeting ? "CASE WHEN o.status='approved' THEN e.meeting_url ELSE '' END AS meeting_url," : '';
     return `SELECT t.*,o.user_id,o.event_id,o.quantity,o.status AS order_status,o.expires_at,o.unit_price,o.pricing_group,
       o.team_registration,tr.name AS team_name,
       CASE WHEN t.checked_in_at IS NOT NULL THEN 'attended' ELSE o.status END AS status,
-      e.name AS event_name,e.starts_at,e.poster_url,p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,
+      e.name AS event_name,e.starts_at,e.poster_url,e.attendance_mode,${meeting}p.name AS place_name,p.address AS place_address,p.map_url AS place_map_url,
       u.first_name,u.last_name,u.phone,u.username,${USER_FULL_NAME} AS full_name
       FROM tickets t JOIN orders o ON o.id=t.order_id JOIN events e ON e.id=o.event_id
       JOIN users u ON u.id=o.user_id LEFT JOIN places p ON p.id=e.place_id LEFT JOIN team_registrations tr ON tr.order_id=o.id`;
   }
   async getTicketsByOrder(id) { return this.all(`${this.ticketSelect()} WHERE t.order_id=? ORDER BY t.rowid`, String(id)); }
+  async getPublicTicket(token) { return this.one(`${this.ticketSelect(true)} WHERE t.token=?`, token); }
   async listTickets({ eventId, userId, limit = 100, offset = 0 } = {}) {
     const where = [], values = [];
     if (eventId != null) { where.push('o.event_id=?'); values.push(Number(eventId)); }

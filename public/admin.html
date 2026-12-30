@@ -124,9 +124,12 @@
             </fieldset>
 
             <fieldset class="form-fieldset">
-              <legend>زمان و مکان</legend>
+              <legend>زمان و نوع برگزاری</legend>
               <div class="form-grid">
-                <label class="full">مکان<select name="place_id" id="event-place"><option value="">انتخاب مکان</option></select></label>
+                <label class="full">نوع برگزاری<select name="attendance_mode" id="event-attendance-mode"><option value="in_person">حضوری</option><option value="online">آنلاین</option></select></label>
+                <label class="full" id="event-place-field">مکان<select name="place_id" id="event-place"><option value="">انتخاب مکان</option></select></label>
+                <label class="full" id="event-meeting-field" hidden>لینک جلسهٔ آنلاین (اختیاری)<input name="meeting_url" id="event-meeting-url" type="url" dir="ltr" inputmode="url" maxlength="2000" placeholder="https://…" aria-describedby="event-meeting-help" disabled><small id="event-meeting-help">لینک در بلیت ثبت‌نام‌های تأییدشده نمایش داده می‌شود. می‌توانید بعداً آن را وارد یا ویرایش کنید.</small></label>
+                <p id="event-venue-error" class="field-error full" hidden></p>
                 <div class="jalali-field">
                   <label for="event-jalali-date">تاریخ شروع</label>
                   <div class="jalali-input-row">
@@ -282,7 +285,7 @@
         <div id="publication-links" class="actions"></div>
         <form id="publication-form">
           <label>معرفی عمومی رویداد<textarea name="summary" rows="4" maxlength="1000"></textarea></label>
-          <p class="muted">نام، زمان، نشانی مکان، تعرفه و این معرفی در لینک عمومی دیده می‌شوند.</p>
+          <p class="muted">نام، زمان، مکان یا نوع برگزاری، تعرفه و این معرفی در لینک عمومی دیده می‌شوند.</p>
           <div class="actions">
             <button id="publication-submit" class="button" type="submit">انتشار صفحه</button>
             <button id="publication-stop" class="button danger" type="button" hidden>توقف انتشار</button>

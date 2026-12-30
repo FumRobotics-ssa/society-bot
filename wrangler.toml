@@ -16,6 +16,8 @@ html_handling = "none"
 [vars]
 HOSTING_MODE = "cloudflare"
 PUBLIC_URL = "https://robotics-society.fum-robotics-ssa.workers.dev"
+PUBLIC_EVENT_ORGANIZER = "انجمن رباتیک دانشگاه فردوسی"
+PUBLIC_EVENT_BOT_USERNAME = "RoboticFumBot"
 OWNER_IDS = "1229020784"
 VERIFICATION_CHAT = "-1004405041822"
 BACKUP_CHAT = "-1003932010959"

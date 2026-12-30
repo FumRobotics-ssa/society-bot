@@ -707,7 +707,7 @@ function eventCard(event, editable) {
   const place = state.places.find((p) => String(p.id) === String(event.place_id));
   const fields = [
     ['زمان برگزاری', formatEventSchedule(event.starts_at, event.ends_at) || 'زمان تعیین نشده'],
-    ['مکان', place?.name || event.place_name || 'تعیین نشده'],
+    event.attendance_mode === 'online' ? ['نوع برگزاری', 'آنلاین'] : ['مکان', place?.name || event.place_name || 'تعیین نشده'],
     ['سقف هر نفر', number(event.max_per_user) + ' بلیت'],
   ];
   if (event.registration_closes_at) fields.push(['مهلت ثبت‌نام', date(event.registration_closes_at)]);
@@ -915,7 +915,7 @@ function fillDateTime(dateId, timeId, value) {
 }
 
 function clearEventFormErrors() {
-  for (const id of ['event-form-error', 'event-schedule-error', 'event-price-error', 'event-questions-error']) {
+  for (const id of ['event-form-error', 'event-venue-error', 'event-schedule-error', 'event-price-error', 'event-questions-error']) {
     const box = $(id);
     box.textContent = '';
     box.hidden = true;
@@ -940,6 +940,9 @@ function editEvent(event = null, { copy = false, trigger = null } = {}) {
   form.elements.namedItem('id').value = copy ? '' : event?.id || '';
   $('event-form-title').textContent = copy ? 'پیش‌نویس رویداد جدید' : event ? 'ویرایش رویداد' : 'رویداد جدید';
   ['name', 'description', 'place_id', 'capacity', 'max_per_user', 'price', 'payment_instructions'].forEach((key) => { form.elements.namedItem(key).value = event?.[key] ?? (key === 'max_per_user' ? 1 : key === 'price' ? 0 : ''); });
+  $('event-attendance-mode').value = event?.attendance_mode ?? 'in_person';
+  $('event-meeting-url').value = copy ? '' : event?.meeting_url ?? '';
+  updateEventVenueFields();
   form.elements.namedItem('pending_booking_limit').value = event?.pending_booking_limit ?? '';
   $('team-registration').checked = !copy && yes(event?.team_registration);
   form.elements.namedItem('team_min_members').value = copy ? 1 : event?.team_min_members ?? 1;
@@ -978,6 +981,14 @@ function editEvent(event = null, { copy = false, trigger = null } = {}) {
   form.hidden = false;
   form.scrollIntoView({ behavior: scrollBehaviour(), block: 'start' });
   form.elements.namedItem('name').focus();
+}
+
+function updateEventVenueFields() {
+  const online = $('event-attendance-mode').value === 'online';
+  $('event-place-field').hidden = online;
+  $('event-place').disabled = online;
+  $('event-meeting-field').hidden = !online;
+  $('event-meeting-url').disabled = !online;
 }
 
 function updateEventPricingFields() {
@@ -2312,6 +2323,13 @@ $('event-form').addEventListener('submit', (event) => {
       const isPaid = pricingMode === 'differentiated' ? publicPrice > 0 || studentPrice > 0 : fixedPaid;
       const posterUrl = values.get('poster_url') || '';
       const body = { name, description: String(values.get('description') || '').trim(), place_id: values.get('place_id') ? Number(values.get('place_id')) : null, capacity: cap, max_per_user: Number(values.get('max_per_user')), price: publicPrice, fum_student_price: studentPrice, pricing_mode: pricingMode, poster_url: posterUrl, payment_instructions: String(values.get('payment_instructions') || '').trim(), starts_at: startsAt, ends_at: endsAt, is_paid: isPaid, active: values.has('active') };
+      body.attendance_mode = values.get('attendance_mode');
+      const meeting = $('event-meeting-url');
+      body.meeting_url = String(values.get('meeting_url') || '').trim();
+      if (body.meeting_url && (!meeting.validity.valid || !/^https:\/\//i.test(body.meeting_url))) {
+        reportFormError('لینک جلسه باید یک نشانی معتبر با https:// باشد', 'event-venue-error', meeting);
+        return;
+      }
       body.fum_student_entrance_year = entranceYear;
       body.pending_booking_limit = values.get('pending_booking_limit') ? Number(values.get('pending_booking_limit')) : null;
       body.team_registration = teamRegistration;
@@ -2350,6 +2368,7 @@ $('event-form').addEventListener('submit', (event) => {
 });
 
 $('event-pricing-mode').addEventListener('change', updateEventPricingFields);
+$('event-attendance-mode').addEventListener('change', updateEventVenueFields);
 $('team-registration').addEventListener('change', updateEventPricingFields);
 $('team-editor-form').addEventListener('submit', event => {
   event.preventDefault();

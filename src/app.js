@@ -1,5 +1,5 @@
 import qr from 'qrcode-generator';
-import { DEFAULT_ASSOCIATION_NAME, Store, neshanUrl } from './store.js';
+import { DEFAULT_ASSOCIATION_NAME, Store, neshanUrl, onlineMeetingUrl } from './store.js';
 import { exchangeLogin, getSession, sessionCookie, validOrigin, cookieToken, digest, now, safeEqual } from './auth.js';
 import { receiveUpdate, runJobs } from './jobs.js';
 import { backupDate, exportBackup } from './backup.js';
@@ -51,6 +51,13 @@ function ticketHTML(ticket, env, print = false) {
   const association=env.ASSOCIATION_NAME?.trim();
   const mapUrl = neshanUrl(ticket.place_map_url);
   const valid = ticket.order_status === 'approved';
+  const online = ticket.attendance_mode === 'online';
+  const meetingUrl = online && valid ? onlineMeetingUrl(ticket.meeting_url) : '';
+  const onlineAccess = online && valid && !print
+    ? `<div class="ticket-section" aria-label="جلسهٔ آنلاین"><span class="ticket-label">جلسهٔ آنلاین</span>${meetingUrl
+        ? `<a class="ticket-join" href="${esc(meetingUrl)}" target="_blank" rel="noopener noreferrer">ورود به جلسهٔ آنلاین</a>`
+        : '<span class="ticket-value">لینک جلسه هنوز اعلام نشده است. همین صفحه را دوباره بررسی کنید.</span>'}</div>`
+    : '';
   const status = valid ? ticket.checked_in_at ? 'ورود ثبت شده' : 'بلیت معتبر' : 'این بلیت معتبر نیست';
   const statusClass = valid ? ticket.checked_in_at ? 'is-checked-in' : 'is-valid' : 'is-invalid';
   const brand = association?`<header class="ticket-brand"><div class="ticket-brand-copy"><strong>${esc(association)}</strong></div></header>`:`<header class="ticket-brand">
@@ -58,13 +65,14 @@ function ticketHTML(ticket, env, print = false) {
       <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی</span></div>
     </header>`;
   const details = `<div class="ticket-content">
-      <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">${ticket.team_registration ? `بلیت تیمی · ${persianNumber(Number(ticket.quantity))} نفر` : 'بلیت رویداد'}</span><h2>${escFa(ticket.event_name)}</h2>${ticket.place_name ? `<span class="ticket-event-place">${escFa(ticket.place_name)}</span>` : ''}</section>
+      <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">${ticket.team_registration ? `بلیت تیمی · ${persianNumber(Number(ticket.quantity))} نفر` : 'بلیت رویداد'}</span><h2>${escFa(ticket.event_name)}</h2>${online ? '<span class="ticket-event-place">برگزاری آنلاین</span>' : ticket.place_name ? `<span class="ticket-event-place">${escFa(ticket.place_name)}</span>` : ''}</section>
       ${ticket.place_address || mapUrl ? `<div class="ticket-section ticket-address"><span class="ticket-label">نشانی</span>${ticket.place_address ? `<span class="ticket-value">${escFa(ticket.place_address)}</span>` : ''}${mapUrl ? `<a class="ticket-map" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">موقعیت و مسیریابی در نشان</a>` : ''}</div>` : ''}
       <div class="ticket-section ticket-status ${statusClass}"><span class="ticket-label">وضعیت ورود</span><strong>${status}</strong></div>
+      ${onlineAccess}
       <div class="ticket-section ticket-qr"><span class="ticket-label">اسکن بلیت</span><img src="/ticket/${ticket.token}/qr.svg" alt="کد QR بلیت" width="240" height="240"></div>
       <div class="ticket-section ticket-code"><span class="ticket-label">کد پذیرش</span><strong dir="ltr">${escFa(shortTicketCode(ticket.checkin_code))}</strong></div>
       ${print ? `<p class="ticket-holder">${escFa(ticket.full_name)}</p>` : ''}
-      <p class="ticket-help">برای ثبت ورود، کد را به مسئول پذیرش نشان دهید</p>
+      ${online ? '' : '<p class="ticket-help">برای ثبت ورود، کد را به مسئول پذیرش نشان دهید</p>'}
     </div>`;
   if (!print && ticket.poster_url) {
     const posterSrc = `/api/events/${ticket.event_id}/poster`;
@@ -127,7 +135,7 @@ async function api(request, env, store, url) {
     const event=config&&await store.getPublicEvent(slug);
     if(!event||event.team_registration||!event.registration_open)fail('ثبت‌نام وب در دسترس نیست',404);
     const session=await webUser(request,env.DB,event.id);
-    if(method==='GET'&&!action)return json({name:event.name,signed_in:Boolean(session),login_url:'https://t.me/'+config.username+'?start=web_'+event.id,
+    if(method==='GET'&&!action)return json({name:event.name,attendance_mode:event.attendance_mode,signed_in:Boolean(session),login_url:'https://t.me/'+config.username+'?start=web_'+event.id,
       tariff_profile_url:event.fum_student_entrance_year ? eventRegistrationLink(config.username,event.id) : null,
       form:session?await store.getRegistrationForm(event.id):null});
     if(method==='POST'&&action==='login'){
@@ -640,7 +648,7 @@ async function route(request, env, ctx) {
   }
   const ticket = url.pathname.match(/^\/ticket\/([a-f0-9]{64})(\/qr\.svg)?$/);
   if (ticket) {
-    const row = await store.getTicket(ticket[1]); if (!row || row.token !== ticket[1]) fail('بلیت پیدا نشد', 404);
+    const row = await store.getPublicTicket(ticket[1]); if (!row) fail('بلیت پیدا نشد', 404);
     if (ticket[2]) return new Response(qrSvg(`${env.PUBLIC_URL.replace(/\/$/, '')}/ticket/${row.token}`), { headers: { 'Content-Type': 'image/svg+xml;charset=utf-8' } });
     return brandedTicketPage(ticketHTML(row,env),association?'بلیت '+association:undefined,env);
   }

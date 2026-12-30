@@ -26,6 +26,7 @@ task(async()=>{
   const token=new URLSearchParams(location.hash.slice(1)).get('login');
   if(token){history.replaceState(null,'',location.pathname+location.search);await api('/login',{token});}
   const state=await api();$('name').textContent=state.name;$('login').href=state.login_url;$('login').hidden=state.signed_in;
+  $('online-event').hidden=state.attendance_mode!=='online';
   if(state.signed_in&&state.tariff_profile_url){
     $('tariff-profile').querySelector('a').href=state.tariff_profile_url;
     $('tariff-profile').hidden=false;

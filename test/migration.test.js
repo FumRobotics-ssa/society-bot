@@ -112,7 +112,8 @@ test('JSON backup restore preserves ticket token and excludes sessions and admin
   await store.setAdmin(1, 'admin');
   const endsAt = '2026-12-03T16:00:00+03:30';
   const event = await store.saveEvent({ name: 'رویداد', capacity: 2, starts_at: '2026-12-03T14:00:00+03:30', ends_at: endsAt,
-    pricing_mode: 'differentiated', price: 60000, fum_student_price: 0, fum_student_entrance_year: 1405 });
+    pricing_mode: 'differentiated', price: 60000, fum_student_price: 0, fum_student_entrance_year: 1405,
+    attendance_mode: 'online', meeting_url: 'https://meet.example.test/restored' });
   const order = await store.reserve(1, event.id, 1, 'x');
   const snapshot = await exportBackup({ DB: db });
   assert.equal(JSON.parse(snapshot).format, 'robotics-society-json');
@@ -124,12 +125,15 @@ test('JSON backup restore preserves ticket token and excludes sessions and admin
   assert.equal(target.native.prepare('SELECT ends_at FROM events').get().ends_at, endsAt);
   assert.equal(target.native.prepare('SELECT fum_student_entrance_year FROM events').get().fum_student_entrance_year, 1405);
   assert.equal(target.native.prepare('SELECT fum_student_entrance_year FROM orders').get().fum_student_entrance_year, 1405);
+  assert.equal(target.native.prepare('SELECT meeting_url FROM events').get().meeting_url, 'https://meet.example.test/restored');
   assert.match(target.native.prepare('SELECT checkin_code FROM tickets').get().checkin_code, /^[1-9][0-9]{7}$/);
   assert.equal(target.native.prepare('SELECT COUNT(*) AS n FROM admins').get().n, 0);
   const oldSnapshot = JSON.parse(snapshot);
   delete oldSnapshot.tables.events[0].pricing_mode;
   delete oldSnapshot.tables.events[0].fum_student_price;
   delete oldSnapshot.tables.events[0].fum_student_entrance_year;
+  delete oldSnapshot.tables.events[0].attendance_mode;
+  delete oldSnapshot.tables.events[0].meeting_url;
   delete oldSnapshot.tables.events[0].ends_at;
   delete oldSnapshot.tables.orders[0].pricing_group;
   delete oldSnapshot.tables.orders[0].fum_student_entrance_year;
@@ -139,6 +143,7 @@ test('JSON backup restore preserves ticket token and excludes sessions and admin
   assert.equal(oldRestore.status, 0, oldRestore.stderr);
   const oldTarget = createDatabase(); oldTarget.exec(schema); oldTarget.exec(readFileSync(oldOutput, 'utf8'));
   assert.equal(oldTarget.native.prepare('SELECT pricing_mode FROM events').get().pricing_mode, 'fixed');
+  assert.equal(oldTarget.native.prepare('SELECT attendance_mode FROM events').get().attendance_mode, 'in_person');
   assert.equal(oldTarget.native.prepare('SELECT ends_at FROM events').get().ends_at, '');
   assert.equal(oldTarget.native.prepare('SELECT pricing_group FROM orders').get().pricing_group, 'fixed');
   const legacySource = join(dir, 'legacy.json'), legacyOutput = join(dir, 'legacy.sql');

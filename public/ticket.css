@@ -116,6 +116,18 @@ body::after {
 .ticket-event-place { display: block; margin-top: 5px; color: #dce9ff; font-size: 12px; }
 .ticket-value { display: block; font-size: 13px; line-height: 1.5; }
 .ticket-map { display: inline-block; margin-top: 5px; color: #74a2f0; font-size: 12px; text-underline-offset: 3px; }
+.ticket-join {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #dce9ff;
+  color: #0f131a;
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
 .ticket-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ticket-status .ticket-label { margin: 0; }
 .ticket-status strong { font-size: 13px; }

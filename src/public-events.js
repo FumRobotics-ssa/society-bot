@@ -46,7 +46,8 @@ export function eventCalendar(event, publicUrl) {
     'DTSTAMP:'+stamp(new Date()),'DTSTART:'+stamp(start),'SUMMARY:'+value(event.name)];
   const end = new Date(event.ends_at);
   if (event.ends_at && Number.isFinite(end.getTime()) && end>start) lines.push('DTEND:'+stamp(end));
-  if (event.place_name || event.place_address) lines.push('LOCATION:'+value([event.place_name,event.place_address].filter(Boolean).join('، ')));
+  if (event.attendance_mode === 'online') lines.push('LOCATION:آنلاین');
+  else if (event.place_name || event.place_address) lines.push('LOCATION:'+value([event.place_name,event.place_address].filter(Boolean).join('، ')));
   lines.push('URL:'+publicUrl,'END:VEVENT','END:VCALENDAR');
   const encoder = new TextEncoder();
   return lines.map(line=>{
@@ -67,6 +68,11 @@ export function renderPublicEvent(event, { organizer, username }) {
     ? `${event.fum_student_entrance_year ? 'سایر شرکت‌کننده‌ها' : 'عموم'} ${currency(event.price)} · ${studentTariffAudience(event.fum_student_entrance_year)} ${currency(event.fum_student_price)}`
     : currency(event.is_paid ? event.price : 0);
   const map = neshanUrl(event.place_map_url);
+  const venue = event.attendance_mode === 'online'
+    ? '<div><dt>نوع برگزاری</dt><dd>آنلاین<span>لینک جلسه پس از تأیید ثبت‌نام در صفحهٔ بلیت در دسترس است.</span></dd></div>'
+    : `<div><dt>مکان</dt><dd>${escape(event.place_name || 'مکان اعلام نشده است')}
+      ${event.place_address ? `<span>${escape(event.place_address)}</span>` : ''}
+      ${map ? `<a href="${escape(map)}" rel="noreferrer">مسیریابی در نشان</a>` : ''}</dd></div>`;
   const open = event.registration_open && !event.full;
   const status = !event.registration_open
     ? event.active ? 'مهلت ثبت‌نام پایان یافته است' : 'ثبت‌نام متوقف است'
@@ -79,9 +85,7 @@ export function renderPublicEvent(event, { organizer, username }) {
 ${event.summary ? `<p class="summary">${escape(event.summary)}</p>` : ''}
 <dl>
   <div><dt>زمان برگزاری</dt><dd>${escape(date)}</dd></div>
-  <div><dt>مکان</dt><dd>${escape(event.place_name || 'مکان اعلام نشده است')}
-    ${event.place_address ? `<span>${escape(event.place_address)}</span>` : ''}
-    ${map ? `<a href="${escape(map)}" rel="noreferrer">مسیریابی در نشان</a>` : ''}</dd></div>
+  ${venue}
   <div><dt>${event.team_registration ? 'هزینهٔ هر تیم' : 'هزینهٔ هر بلیت'}</dt><dd>${escape(cost)}</dd></div>
   ${deadline ? `<div><dt>مهلت ثبت‌نام</dt><dd>${escape(deadline)}</dd></div>` : ''}
 </dl>
