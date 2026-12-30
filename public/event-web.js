@@ -1,7 +1,13 @@
 const $=id=>document.getElementById(id);
 const slug=new URLSearchParams(location.search).get('event'),path='/api/web-registration/'+encodeURIComponent(slug);
 let form,quote,answers,requestId;
-const pendingKey='siahe:web:'+slug;
+const pendingKey='robotics-society:web:'+slug;
+const previousPendingKey='siahe:web:'+slug;
+const previousPending=sessionStorage.getItem(previousPendingKey);
+if(previousPending!==null){
+  if(sessionStorage.getItem(pendingKey)===null)sessionStorage.setItem(pendingKey,previousPending);
+  sessionStorage.removeItem(previousPendingKey);
+}
 async function api(action='',data){
   const response=await fetch(path+action,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:data===undefined?undefined:JSON.stringify(data)});
   const result=await response.json();
@@ -20,6 +26,10 @@ task(async()=>{
   const token=new URLSearchParams(location.hash.slice(1)).get('login');
   if(token){history.replaceState(null,'',location.pathname+location.search);await api('/login',{token});}
   const state=await api();$('name').textContent=state.name;$('login').href=state.login_url;$('login').hidden=state.signed_in;
+  if(state.signed_in&&state.tariff_profile_url){
+    $('tariff-profile').querySelector('a').href=state.tariff_profile_url;
+    $('tariff-profile').hidden=false;
+  }
   $('form').hidden=!state.signed_in;form=state.form;
   if(form){
     $('fields').replaceChildren(...form.fields.map(fieldInput));
@@ -34,7 +44,8 @@ task(async()=>{
 $('form').onsubmit=e=>{e.preventDefault();task(async()=>{
   const data=new FormData(e.target);answers=form.fields.map((_,i)=>String(data.get('answer_'+i)||''));
   quote=await api('/quote',{quantity:Number(data.get('quantity'))});requestId=crypto.randomUUID();
-  $('price').textContent=quote.quantity+' بلیت · مجموع '+new Intl.NumberFormat('fa-IR').format(quote.total_price)+' تومان';
+  const amount=new Intl.NumberFormat('fa-IR');
+  $('price').textContent=[quote.tariff_label,amount.format(quote.quantity)+' بلیت','مجموع '+amount.format(quote.total_price)+' تومان'].filter(Boolean).join(' · ');
   $('confirmation').hidden=false;
 });};
 $('form').oninput=()=>{$('confirmation').hidden=true;};
@@ -45,7 +56,7 @@ $('confirm').onclick=()=>task(async()=>{
     sessionStorage.setItem(pendingKey,JSON.stringify(pending));
     const result=await api('/reserve',pending);
     sessionStorage.removeItem(pendingKey);
-    $('form').hidden=true;$('confirmation').hidden=true;
+    $('form').hidden=true;$('confirmation').hidden=true;$('tariff-profile').hidden=true;
     const nodes=[];
     for(let i=0;i<result.tickets.length;i++){const a=document.createElement('a');a.textContent='بلیت '+(i+1);a.href=result.tickets[i];nodes.push(a,document.createElement('br'));}
     if(result.status==='reserved'){const a=document.createElement('a');a.href=result.bot_url;a.textContent='ارسال رسید از بخش بلیت‌های من در تلگرام';nodes.push(a);}

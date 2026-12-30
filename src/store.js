@@ -1,6 +1,7 @@
-import { configuredStudentNumberLength, normalizeDigits, resolveEventPricing } from './pricing.js';
+import { configuredStudentNumberLength, isFumStudent, normalizeDigits, normalizeEntranceYear, resolveEventPricing } from './pricing.js';
 
-export const SUPPORT_CONTACT = 'به اکانت پشتیبانی انجمن رباتیک دانشگاه فردوسی مشهد @FUMrs_admin پیام بدهید.';
+export const DEFAULT_ASSOCIATION_NAME = 'انجمن رباتیک دانشگاه فردوسی';
+export const SUPPORT_CONTACT = `به اکانت پشتیبانی ${DEFAULT_ASSOCIATION_NAME} @FUMrs_admin پیام بدهید.`;
 export const SUPPORT_STATUSES = { new: 'جدید', in_review: 'در حال بررسی', waiting_user: 'منتظر پاسخ شما', closed: 'بسته' };
 const USER_FULL_NAME = "COALESCE(NULLIF(u.full_name,''),trim(u.first_name || ' ' || u.last_name))";
 const BROADCAST_USER_FIELDS = `u.id,u.username,${USER_FULL_NAME} AS full_name`;
@@ -39,6 +40,7 @@ const ERRORS = {
   CAPACITY_BELOW_RESERVED: 'ظرفیت نمیتواند از تعداد بلیتهای رزرو شده کمتر باشد',
   USER_LIMIT_BELOW_RESERVED: 'سقف هر نفر نمیتواند از خریدهای قبلی کمتر باشد',
   STUDENT_PROFILE_INCOMPLETE: 'برای محاسبه تعرفه دانشجویی، شماره دانشجویی را در اطلاعات حساب تکمیل کنید',
+  ENTRANCE_YEAR_REQUIRED: 'برای محاسبه تعرفه، وضعیت دانشجویی و سال ورود را در ربات تکمیل کنید',
   PRICE_CHANGED: 'تعرفه این رویداد از زمان نمایش خلاصه سفارش تغییر کرده است؛ مبلغ جدید را بررسی کنید',
   QUESTION_UNAVAILABLE: 'ارسال سؤال برای این رویداد بسته است یا ثبت‌نام شما در آن تأیید نشده است',
   QUESTION_LIMIT: 'به سقف تعداد سؤال‌های این رویداد رسیده‌اید',
@@ -451,7 +453,7 @@ export class Store {
   }
   async getPublicEvent(slug) {
     return this.one(`SELECT e.id,e.name,e.starts_at,e.ends_at,e.registration_closes_at,
-      e.price,e.is_paid,e.pricing_mode,e.fum_student_price,e.team_registration,e.active,
+      e.price,e.is_paid,e.pricing_mode,e.fum_student_price,e.fum_student_entrance_year,e.team_registration,e.active,
       (${REGISTRATION_OPEN}) AS registration_open,
       e.capacity < (CASE WHEN e.team_registration=1 THEN e.team_min_members ELSE 1 END)
         + COALESCE((SELECT SUM(quantity) FROM orders WHERE event_id=e.id AND ${OCCUPIED}),0)
@@ -474,6 +476,11 @@ export class Store {
     const pricingMode = String(v.pricing_mode || 'fixed');
     if(this.associationName&&pricingMode!=='fixed')throw domainError('INVALID_INPUT','تعرفه عمومی ثابت برای این انجمن قابل تعریف است.');
     if (!['fixed', 'differentiated'].includes(pricingMode)) throw domainError('INVALID_INPUT', 'مدل قیمت‌گذاری معتبر نیست');
+    let fumStudentEntranceYear = null;
+    if (pricingMode === 'differentiated' && v.fum_student_entrance_year != null) {
+      fumStudentEntranceYear = normalizeEntranceYear(v.fum_student_entrance_year);
+      if (fumStudentEntranceYear == null) throw domainError('INVALID_INPUT', 'سال ورود شمسی را چهاررقمی وارد کنید، مثلاً ۱۴۰۵.');
+    }
     const checkedPrice = value => {
       const amount = Number(value || 0);
       if (!Number.isSafeInteger(amount) || amount < 0 || amount > 1000000000000) throw domainError('INVALID_INPUT', 'مبلغ معتبر نیست');
@@ -503,15 +510,15 @@ export class Store {
     if (teamRegistration && !registrationClosesAt && !startsAt)
       throw domainError('INVALID_INPUT', 'برای ثبت‌نام تیمی تاریخ شروع یا مهلت ثبت‌نام رویداد را مشخص کنید');
     const values = [string(v.name, 'نام رویداد', 200, true), string(v.description, 'توضیحات', 3500), placeId, capacity,
-      teamRegistration ? 3 : int(v.max_per_user, 'سقف هر نفر', 100), paid, price, pricingMode, fumStudentPrice,
+      teamRegistration ? 3 : int(v.max_per_user, 'سقف هر نفر', 100), paid, price, pricingMode, fumStudentPrice, fumStudentEntranceYear,
       string(v.payment_instructions, 'دستور پرداخت', 1500), startsAt, endsAt, posterUrl, flag(v.active), registrationClosesAt, pendingLimit, teamRegistration, teamMin];
     const settings = data.question_settings === undefined ? null : questionSettingsValues(data.question_settings);
     const event = id
       ? this.stmt(`UPDATE events SET name=?,description=?,place_id=?,capacity=?,max_per_user=?,is_paid=?,price=?,
-        pricing_mode=?,fum_student_price=?,payment_instructions=?,starts_at=?,ends_at=?,poster_url=?,active=?,registration_closes_at=?,pending_booking_limit=?,team_registration=?,team_min_members=?,updated_at=unixepoch()
+        pricing_mode=?,fum_student_price=?,fum_student_entrance_year=?,payment_instructions=?,starts_at=?,ends_at=?,poster_url=?,active=?,registration_closes_at=?,pending_booking_limit=?,team_registration=?,team_min_members=?,updated_at=unixepoch()
         WHERE id=?${settings ? ' AND archived=0' : ''}`, ...values, Number(id))
-      : this.stmt(`INSERT INTO events(name,description,place_id,capacity,max_per_user,is_paid,price,pricing_mode,fum_student_price,payment_instructions,starts_at,ends_at,poster_url,active,registration_closes_at,pending_booking_limit,team_registration,team_min_members)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...values);
+      : this.stmt(`INSERT INTO events(name,description,place_id,capacity,max_per_user,is_paid,price,pricing_mode,fum_student_price,fum_student_entrance_year,payment_instructions,starts_at,ends_at,poster_url,active,registration_closes_at,pending_booking_limit,team_registration,team_min_members)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...values);
     let saved, savedSettings;
     try {
       if (settings) {
@@ -606,19 +613,27 @@ export class Store {
       if (allowGuest) return { event, account_required: true };
       throw domainError('ACCOUNT_REQUIRED', 'ابتدا حساب کاربری بسازید');
     }
-    return { event, ...resolveEventPricing(event, user.profile, configuredStudentNumberLength(exactStudentNumberLength)),
-      requires_tariff_choice: event.pricing_mode === 'differentiated' && user.profile.short_registration === true
+    return { event, profile: user.profile, ...resolveEventPricing(event, user.profile, configuredStudentNumberLength(exactStudentNumberLength)),
+      requires_tariff_choice: event.pricing_mode === 'differentiated'
+        && (event.fum_student_entrance_year != null || user.profile.short_registration === true)
         && !Object.hasOwn(user.profile, 'is_fum_student') };
   }
   async quoteOrder(userId, eventId, quantity, exactStudentNumberLength = null, team = false) {
     quantity = int(quantity, 'تعداد بلیت', 100);
     const pricing = await this.getEventPricing(userId, eventId, exactStudentNumberLength);
+    return this.orderQuote(pricing, quantity, team);
+  }
+  orderQuote(pricing, quantity, team) {
     if (pricing.requires_student_number) throw domainError('STUDENT_PROFILE_INCOMPLETE');
+    const entranceYear = pricing.event.fum_student_entrance_year;
+    if (pricing.requires_entrance_year || (entranceYear != null && pricing.requires_tariff_choice))
+      throw domainError('ENTRANCE_YEAR_REQUIRED');
     if (Boolean(pricing.event.team_registration) !== team)
       throw domainError('INVALID_INPUT', 'برای ادامه از دکمهٔ ثبت‌نام همین رویداد استفاده کنید');
     const total_price = pricing.unit_price * (team ? 1 : quantity);
     if (!Number.isSafeInteger(total_price)) throw domainError('INVALID_INPUT', 'مبلغ کل معتبر نیست');
     return { event_id: pricing.event.id, quantity, pricing_group: pricing.pricing_group, unit_price: pricing.unit_price, total_price,
+      ...(entranceYear != null && pricing.pricing_group === 'fum_student' ? { fum_student_entrance_year: entranceYear } : {}),
       ...(team ? { team_registration: 1 } : {}) };
   }
   async reserve(userId, eventId, quantity, key, expectedQuote = null, exactStudentNumberLength = null, teamDraft = null) {
@@ -631,8 +646,11 @@ export class Store {
     const response=expectedQuote?.registration_form;
     if(form.fields.length && (!response || response.revision!==form.revision)) throw domainError('FORM_CHANGED','فرم ثبت‌نام تغییر کرده است. دوباره ثبت‌نام کنید.');
     const answers=form.fields.map((field,i)=>({...field,answer:this.validateRegistrationAnswer(field,response?.answers?.[i])}));
-    const quote = await this.quoteOrder(userId, eventId, quantity, exactStudentNumberLength, Boolean(team));
-    if (expectedQuote && (expectedQuote.pricing_group !== quote.pricing_group || Number(expectedQuote.unit_price) !== quote.unit_price || Number(expectedQuote.quantity) !== quantity)) {
+    const pricing = await this.getEventPricing(userId, eventId, exactStudentNumberLength);
+    const quote = this.orderQuote(pricing, quantity, Boolean(team));
+    if (expectedQuote && (expectedQuote.pricing_group !== quote.pricing_group || Number(expectedQuote.unit_price) !== quote.unit_price
+      || Number(expectedQuote.quantity) !== quantity
+      || (expectedQuote.fum_student_entrance_year ?? null) !== (quote.fum_student_entrance_year ?? null))) {
       throw domainError('PRICE_CHANGED');
     }
     const id = crypto.randomUUID();
@@ -644,27 +662,37 @@ export class Store {
       pricingGuard = "e.pricing_mode='fixed' AND (CASE WHEN e.is_paid=1 THEN e.price ELSE 0 END)=?";
       pricingValues = [quote.unit_price];
     } else if (quote.pricing_group === 'general') {
-      pricingGuard = `e.pricing_mode='differentiated' AND e.price=? AND NOT (${fumFlag})`;
-      pricingValues = [quote.unit_price];
+      pricingGuard = `e.pricing_mode='differentiated' AND e.price=? AND (${fumFlag})=?`;
+      pricingValues = [quote.unit_price, Number(isFumStudent(pricing.profile))];
     } else {
       pricingGuard = `e.pricing_mode='differentiated' AND e.fum_student_price=? AND (${fumFlag})
         AND length(${studentNumber})=? AND ${studentNumber} NOT GLOB '*[^0-9۰-۹٠-٩]*'`;
       pricingValues = [quote.unit_price, configuredStudentNumberLength(exactStudentNumberLength)];
+    }
+    if (quote.pricing_group !== 'fixed') {
+      const eventYear = pricing.event.fum_student_entrance_year;
+      pricingGuard += ' AND e.fum_student_entrance_year IS ?';
+      pricingValues.push(eventYear);
+      if (eventYear != null && isFumStudent(pricing.profile)) {
+        // Compare the source value so legacy profiles with localized digits also work.
+        pricingGuard += " AND CAST(json_extract(u.profile_json,'$.entrance_year') AS TEXT) IS ?";
+        pricingValues.push(String(pricing.profile.entrance_year));
+      }
     }
     let tickets;
     for (let attempt = 0; attempt < 5; attempt++) {
       tickets = ticketBatch(team ? 1 : quantity);
       try {
         const results = await this.db.batch([
-          this.stmt(`INSERT INTO orders(id,request_key,user_id,event_id,quantity,unit_price,pricing_group,status,expires_at,team_registration)
-            SELECT ?,?,u.id,e.id,?,?,?,?,CASE WHEN ?>0 THEN unixepoch()+900 ELSE NULL END,?
+          this.stmt(`INSERT INTO orders(id,request_key,user_id,event_id,quantity,unit_price,pricing_group,fum_student_entrance_year,status,expires_at,team_registration)
+            SELECT ?,?,u.id,e.id,?,?,?,?,?,CASE WHEN ?>0 THEN unixepoch()+900 ELSE NULL END,?
             FROM events e,users u WHERE e.id=? AND u.id=? AND ${REGISTRATION_OPEN} AND u.is_deleted=0 AND e.team_registration=? AND ${pricingGuard}
               AND (?=0 OR ${PENDING_SEATS}+?<=${PENDING_LIMIT})
               AND (?=1 OR COALESCE((SELECT revision FROM event_registration_forms WHERE event_id=e.id),0)=?)
               ${team ? `AND u.phone<>'' AND ? BETWEEN e.team_min_members AND 3 AND EXISTS(
                 SELECT 1 FROM team_registrations WHERE id=? AND captain_id=u.id AND event_id=e.id AND order_id IS NULL
                   AND members_ready=1 AND name<>'' AND name=? AND members_json=? AND document_file_id<>'' AND document_file_id=? AND json_array_length(members_json)=?)` : ''}`,
-            id, key, quantity, quote.unit_price, quote.pricing_group,
+            id, key, quantity, quote.unit_price, quote.pricing_group, quote.fum_student_entrance_year ?? null,
             quote.unit_price > 0 ? 'reserved' : 'approved', quote.unit_price, team,
             eventId, userId, team, ...pricingValues, quote.unit_price, quantity, team,form.revision,
             ...(team ? [quantity, teamDraft.id, teamDraft.name, teamDraft.members_json, teamDraft.document_file_id, quantity] : [])),

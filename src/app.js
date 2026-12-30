@@ -1,9 +1,10 @@
 import qr from 'qrcode-generator';
-import { Store, neshanUrl } from './store.js';
+import { DEFAULT_ASSOCIATION_NAME, Store, neshanUrl } from './store.js';
 import { exchangeLogin, getSession, sessionCookie, validOrigin, cookieToken, digest, now, safeEqual } from './auth.js';
 import { receiveUpdate, runJobs } from './jobs.js';
 import { backupDate, exportBackup } from './backup.js';
-import { notifyOrder } from './bot.js';
+import { eventRegistrationLink, notifyOrder } from './bot.js';
+import { pricingGroupLabel } from './pricing.js';
 import { FinanceStore, isFinanceEnabled } from './finance.js';
 import { telegramFetch, telegramFile } from './telegram-api.js';
 import { MAX_TEAM_PDF_BYTES, TeamRegistrations } from './team-registration.js';
@@ -53,8 +54,8 @@ function ticketHTML(ticket, env, print = false) {
   const status = valid ? ticket.checked_in_at ? 'ورود ثبت شده' : 'بلیت معتبر' : 'این بلیت معتبر نیست';
   const statusClass = valid ? ticket.checked_in_at ? 'is-checked-in' : 'is-valid' : 'is-invalid';
   const brand = association?`<header class="ticket-brand"><div class="ticket-brand-copy"><strong>${esc(association)}</strong></div></header>`:`<header class="ticket-brand">
-      <picture class="ticket-logo-wrap"><source media="print" srcset="/logo.png"><img class="association-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی مشهد" width="76" height="76"></picture>
-      <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی مشهد</span></div>
+      <picture class="ticket-logo-wrap"><source media="print" srcset="/logo.png"><img class="association-logo" src="/logo-white.svg" alt="نشان ${DEFAULT_ASSOCIATION_NAME}" width="76" height="76"></picture>
+      <div class="ticket-brand-copy"><strong>انجمن رباتیک</strong><span>دانشگاه فردوسی</span></div>
     </header>`;
   const details = `<div class="ticket-content">
       <section class="ticket-section ticket-event" aria-label="رویداد"><span class="ticket-label">${ticket.team_registration ? `بلیت تیمی · ${persianNumber(Number(ticket.quantity))} نفر` : 'بلیت رویداد'}</span><h2>${escFa(ticket.event_name)}</h2>${ticket.place_name ? `<span class="ticket-event-place">${escFa(ticket.place_name)}</span>` : ''}</section>
@@ -71,7 +72,7 @@ function ticketHTML(ticket, env, print = false) {
   }
   return `<article class="ticket">${brand}${details}</article>`;
 }
-function page(content, title = 'بلیت انجمن رباتیک') { return `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png"><link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="shortcut icon" href="/favicon.ico"><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/ticket.css"><body><main>${content}</main><script src="/grid.js" defer></script></body></html>`; }
+function page(content, title = `بلیت ${DEFAULT_ASSOCIATION_NAME}`) { return `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png"><link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="shortcut icon" href="/favicon.ico"><link rel="stylesheet" href="/typography.css"><link rel="stylesheet" href="/ticket.css"><body><main>${content}</main><script src="/grid.js" defer></script></body></html>`; }
 async function associationPanel(asset,env,association,method){
   const response=await env.ASSETS.fetch(new Request(asset));
   if(!response.ok)return response;
@@ -79,7 +80,7 @@ async function associationPanel(asset,env,association,method){
     .replace('class="admin-page"','class="admin-page association-instance"')
     .replace(/<!-- original-icons -->[\s\S]*?<!-- \/original-icons -->/,'')
     .replace(/( data-organizer>)[^<]*/g,(_,tagEnd)=>tagEnd+esc(association))
-    .replace(/<option value="differentiated">[^<]*<\/option>/,'');
+    .replace(/<option value="(?:differentiated|entrance_year)">[^<]*<\/option>/g,'');
   return html(method==='HEAD'?null:content);
 }
 function brandedTicketPage(content,title,env){
@@ -126,7 +127,9 @@ async function api(request, env, store, url) {
     const event=config&&await store.getPublicEvent(slug);
     if(!event||event.team_registration||!event.registration_open)fail('ثبت‌نام وب در دسترس نیست',404);
     const session=await webUser(request,env.DB,event.id);
-    if(method==='GET'&&!action)return json({name:event.name,signed_in:Boolean(session),login_url:'https://t.me/'+config.username+'?start=web_'+event.id,form:session?await store.getRegistrationForm(event.id):null});
+    if(method==='GET'&&!action)return json({name:event.name,signed_in:Boolean(session),login_url:'https://t.me/'+config.username+'?start=web_'+event.id,
+      tariff_profile_url:event.fum_student_entrance_year ? eventRegistrationLink(config.username,event.id) : null,
+      form:session?await store.getRegistrationForm(event.id):null});
     if(method==='POST'&&action==='login'){
       const token=await exchangeWebRegistrationCode(env.DB,(await body(request,4096)).token,event.id);
       if(!token)fail('لینک ورود نامعتبر یا منقضی شده است',401);
@@ -136,9 +139,12 @@ async function api(request, env, store, url) {
     if(method==='POST'&&['quote','reserve'].includes(action)){
       const data=await body(request,8192);
       const pricing=await store.getEventPricing(session.user_id,event.id,env.FUM_STUDENT_NUMBER_LENGTH,{requirePhone:true});
-      if(pricing.requires_tariff_choice||pricing.requires_student_number)fail('تعرفه و اطلاعات دانشجویی را در بات تکمیل کنید',409);
+      if(pricing.requires_tariff_choice||pricing.requires_student_number||pricing.requires_entrance_year)fail('تعرفه و اطلاعات دانشجویی را در ربات تکمیل کنید و سپس دوباره مبلغ را بررسی کنید',409);
       if(pricing.unit_price>0&&!env.VERIFICATION_CHAT)fail('پرداخت این رویداد فعلاً در دسترس نیست',409);
-      if(action==='quote')return json(await store.quoteOrder(session.user_id,event.id,data.quantity,env.FUM_STUDENT_NUMBER_LENGTH));
+      if(action==='quote'){
+        const quote=await store.quoteOrder(session.user_id,event.id,data.quantity,env.FUM_STUDENT_NUMBER_LENGTH);
+        return json({...quote,tariff_label:pricingGroupLabel(quote.pricing_group,{entranceYear:quote.fum_student_entrance_year})});
+      }
       if(typeof data.request_id!=='string'||!/^([a-f0-9-]{36})$/.test(data.request_id)||!data.quote)fail('اطلاعات سفارش نامعتبر است');
       const result=await store.reserve(session.user_id,event.id,data.quote.quantity,'web:'+session.user_id+':'+data.request_id,
         {...data.quote,registration_form:data.registration_form},env.FUM_STUDENT_NUMBER_LENGTH);

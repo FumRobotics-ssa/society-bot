@@ -585,9 +585,13 @@ function renderEventTicketCash(event) {
   const { el } = fin.ctx;
   const total = el('span', formatBigInt(event.ticket_cash_toman), 'numeric');
   const breakdown = event.ticket_cash_by_tariff || {};
-  if (event.pricing_mode !== 'differentiated' && !breakdown.fum_student && !breakdown.general) return total;
+  const cohorts = new Set(Object.keys(breakdown).filter(group => /^fum_student_\d{4}$/.test(group)));
+  if (event.fum_student_entrance_year) cohorts.add('fum_student_' + event.fum_student_entrance_year);
+  if (event.pricing_mode !== 'differentiated' && !breakdown.fum_student && !breakdown.general && !cohorts.size) return total;
 
-  const tariffs = [['fum_student', 'فردوسی'], ['general', 'عمومی']];
+  const tariffs = [...cohorts].sort().map(group => [group, 'فردوسی ورودی ' + persianNumber(group.slice(-4))]);
+  if (!event.fum_student_entrance_year || breakdown.fum_student) tariffs.push(['fum_student', 'فردوسی']);
+  tariffs.push(['general', 'عمومی']);
   if (breakdown.fixed) tariffs.push(['fixed', 'تعرفهٔ یکسان']);
   const list = el('ul', null, 'fin-tariff-breakdown');
   for (const [group, label] of tariffs) {

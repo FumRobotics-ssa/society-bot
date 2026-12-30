@@ -1,5 +1,11 @@
 const $=id=>document.getElementById(id);
-const KEY='siahe:gate:v1';
+const KEY='robotics-society:gate:v1';
+const PREVIOUS_KEY='siahe:gate:v1';
+const previousData=localStorage.getItem(PREVIOUS_KEY);
+if(previousData!==null){
+  if(localStorage.getItem(KEY)===null)localStorage.setItem(KEY,previousData);
+  localStorage.removeItem(PREVIOUS_KEY);
+}
 let data=JSON.parse(localStorage.getItem(KEY)||'null'),busy=false,stream;
 const save=()=>localStorage.setItem(KEY,JSON.stringify(data));
 async function api(path,body){

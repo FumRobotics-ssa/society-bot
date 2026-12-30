@@ -11,6 +11,7 @@ import { handleRequest, csv } from '../src/app.js';
 import { handleUpdate } from '../src/bot.js';
 import { createLoginCode, exchangeLogin, SESSION_COOKIE } from '../src/auth.js';
 import { runBackup } from '../src/backup.js';
+import { formatJalaliDate, tehranDateTime } from '../public/jalali.js';
 import {
   buildTrendBuckets,
   FinanceStore,
@@ -206,8 +207,7 @@ test('Section 9 acceptance matrix matches exact totals, per-event, per-account, 
 test('bot and web approval paths produce one ledger row and changing event.price never alters history', async t => {
   const { db, env, store, request } = fixture();
   t.after(() => db.close());
-  const nowSec = jTs('1405/09/10') + 3600;
-  t.mock.timers.enable({ apis: ['Date'], now: nowSec * 1000 });
+  const firstDay = formatJalaliDate(tehranDateTime());
 
   await store.upsertUser({ id: 10, phone: '09151112233', full_name: 'خریدار اول' });
   await store.upsertUser({ id: 11, phone: '09151112244', full_name: 'خریدار دوم' });
@@ -243,12 +243,13 @@ test('bot and web approval paths produce one ledger row and changing event.price
   // Change event price to 500,000 after orders approved!
   await store.saveEvent({ price: 500000 }, event.id);
 
-  const ledger = await (await request('/api/finance/entries?from=1405/09/01&to=1405/09/30', { headers: { Cookie: auth } })).json();
+  const dateRange = `from=${firstDay}&to=${formatJalaliDate(tehranDateTime())}`;
+  const ledger = await (await request('/api/finance/entries?' + dateRange, { headers: { Cookie: auth } })).json();
   assert.equal(ledger.items.length, 2);
   assert.equal(ledger.items[0].amount_toman, '150000');
   assert.equal(ledger.items[1].amount_toman, '150000');
 
-  const summary = await (await request('/api/finance/summary?from=1405/09/01&to=1405/09/30', { headers: { Cookie: auth } })).json();
+  const summary = await (await request('/api/finance/summary?' + dateRange, { headers: { Cookie: auth } })).json();
   assert.equal(summary.totals.ticket_sales_toman, '300000');
   assert.equal(summary.totals.inflow_toman, '300000');
   assert.equal((await store.getOrder(ordWeb.id)).tickets.length, 1);
@@ -293,7 +294,15 @@ test('event tariff breakdown counts paid orders and follows the financial filter
   const beforeReceipt = await getEvent('calendar', 'to=1405/09/10');
   assert.deepEqual(beforeReceipt.ticket_cash_by_tariff, { general: breakdown.general, fixed: breakdown.fixed });
 
-  db.exec("UPDATE events SET pricing_mode='differentiated' WHERE id=101");
+  db.exec(`
+    UPDATE orders SET fum_student_entrance_year=1405 WHERE id='ord-unfulfilled';
+    UPDATE events SET pricing_mode='differentiated', fum_student_entrance_year=1406 WHERE id=101;
+  `);
+  const historical = await getEvent('cashflow');
+  assert.equal(historical.fum_student_entrance_year, 1406);
+  assert.deepEqual(historical.ticket_cash_by_tariff, {
+    fum_student_1405: breakdown.fum_student, general: breakdown.general, fixed: breakdown.fixed,
+  });
   const empty = await getEvent('calendar', 'to=1405/09/10&account_id=3');
   assert.equal(empty.pricing_mode, 'differentiated');
   assert.equal(empty.ticket_cash_toman, '0');

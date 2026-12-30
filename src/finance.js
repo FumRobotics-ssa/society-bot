@@ -979,7 +979,7 @@ export class FinanceStore {
   async getOrderDetail(rawOrderId) {
     if (typeof rawOrderId !== 'string' || !ORDER_ID_RE.test(rawOrderId)) fail('شناسه سفارش معتبر نیست');
     const row = await this.one(`
-      SELECT o.id, o.event_id, o.quantity, o.unit_price, o.pricing_group, o.status,
+      SELECT o.id, o.event_id, o.quantity, o.unit_price, o.pricing_group, o.fum_student_entrance_year, o.status,
         o.expires_at, o.reviewed_by, o.reviewed_at, o.created_at, o.team_registration,
         (COALESCE(o.receipt_file_id,'') <> '') AS has_receipt,
         e.name AS event_name, e.archived AS event_archived,
@@ -1052,6 +1052,7 @@ export class FinanceStore {
       team_name: row.team_name || null,
       status: row.status,
       pricing_group: row.pricing_group,
+      fum_student_entrance_year: row.fum_student_entrance_year,
       unit_price: String(row.unit_price),
       quantity: Number(row.quantity),
       paid_units: row.team_registration ? 1 : Number(row.quantity),
@@ -1600,7 +1601,10 @@ export class FinanceStore {
 
     const cashflowSql = `
       WITH scoped_orders AS (
-        SELECT o.event_id, o.pricing_group, COUNT(*) AS payment_count,
+        SELECT o.event_id,
+          CASE WHEN o.fum_student_entrance_year IS NULL THEN o.pricing_group
+            ELSE 'fum_student_' || o.fum_student_entrance_year END AS tariff_key,
+          COUNT(*) AS payment_count,
           SUM(COALESCE(f.actual_amount_toman, o.unit_price * CASE WHEN o.team_registration=1 THEN 1 ELSE o.quantity END)) AS ticket_cash_delta,
           SUM(CASE WHEN o.status='approved' THEN o.unit_price * CASE WHEN o.team_registration=1 THEN 1 ELSE o.quantity END ELSE 0 END) AS ticket_sales_delta
         FROM orders o LEFT JOIN finance_order_cash f ON f.order_id=o.id
@@ -1608,7 +1612,7 @@ export class FinanceStore {
           AND COALESCE(f.received_at,f.verified_at,o.reviewed_at,o.created_at)>=?
           AND COALESCE(f.received_at,f.verified_at,o.reviewed_at,o.created_at)<?
           ${ordF.sql}
-        GROUP BY o.event_id, o.pricing_group
+        GROUP BY o.event_id, tariff_key
       ),
       scoped_entries AS (
         SELECT e.event_id,
@@ -1631,7 +1635,7 @@ export class FinanceStore {
           CAST(COALESCE(SUM(expense_delta),0) AS TEXT) AS expense_toman,
           CAST(COALESCE(SUM(refund_delta),0) AS TEXT) AS refund_toman
         FROM (
-          SELECT event_id, pricing_group, payment_count, ticket_cash_delta, ticket_sales_delta,
+          SELECT event_id, tariff_key AS pricing_group, payment_count, ticket_cash_delta, ticket_sales_delta,
             0 AS manual_income_delta, 0 AS expense_delta, 0 AS refund_delta
           FROM scoped_orders
           UNION ALL
@@ -1682,6 +1686,7 @@ export class FinanceStore {
         ${cashflowSql}
         SELECT
           e.id AS event_id, e.name AS event_name, e.starts_at, e.ends_at, e.active, e.archived, e.team_registration, e.pricing_mode,
+          e.fum_student_entrance_year,
           fo.outcome, COALESCE(fo.note,'') AS outcome_note, COALESCE(fo.revision,0) AS outcome_revision,
           COALESCE(ro.approved_orders_count,0) AS approved_orders_count,
           COALESCE(ro.approved_seats_count,0) AS approved_seats_count,
@@ -1723,7 +1728,7 @@ export class FinanceStore {
           em.event_id AS event_id,
           COALESCE(e.name,'بدون رویداد') AS event_name,
           e.starts_at, e.ends_at, COALESCE(e.active,0) AS active, COALESCE(e.archived,0) AS archived,
-          COALESCE(e.team_registration,0) AS team_registration, e.pricing_mode,
+          COALESCE(e.team_registration,0) AS team_registration, e.pricing_mode, e.fum_student_entrance_year,
           fo.outcome, COALESCE(fo.note,'') AS outcome_note, COALESCE(fo.revision,0) AS outcome_revision,
           COALESCE(ro.approved_orders_count,0) AS approved_orders_count,
           COALESCE(ro.approved_seats_count,0) AS approved_seats_count,
@@ -1757,6 +1762,7 @@ export class FinanceStore {
         archived: Boolean(r.archived),
         team_registration: Boolean(r.team_registration),
         pricing_mode: r.pricing_mode,
+        fum_student_entrance_year: r.fum_student_entrance_year,
         outcome: r.outcome || null,
         outcome_note: r.outcome_note || '',
         outcome_revision: Number(r.outcome_revision || 0),

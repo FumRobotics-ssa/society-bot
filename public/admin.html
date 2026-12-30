@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <title data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</title>
+  <title data-organizer>پنل مدیریت انجمن رباتیک دانشگاه فردوسی</title>
   <!-- original-icons -->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
@@ -23,15 +23,15 @@
   <a id="skip-link" class="skip" href="#login">رفتن به محتوا</a>
   <section id="login" class="login-shell" aria-labelledby="login-title" tabindex="-1">
     <div class="login-card">
-      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن علمی رباتیک دانشگاه فردوسی" width="96" height="96" data-association-hidden>
-      <span class="eyebrow" data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span>
+      <img class="association-logo login-logo" src="/logo-white.svg" alt="نشان انجمن رباتیک دانشگاه فردوسی" width="96" height="96" data-association-hidden>
+      <span class="eyebrow" data-organizer>پنل مدیریت انجمن رباتیک دانشگاه فردوسی</span>
       <h1 id="login-title">ورود به پنل مدیریت</h1>
       <p class="muted">در گفت‌وگوی خصوصی با ربات، فرمان <bdi dir="ltr"><code>/admin</code></bdi> را بفرستید و لینک یک‌بارمصرف ورود را باز کنید.</p>
       <p id="login-message" class="login-status" role="status">در حال بررسی ورود شما</p>
       <button id="retry-session" class="button" type="button">بررسی دوبارهٔ ورود</button>
       <small>ورود فقط با لینک یک‌بارمصرف تلگرام برای مدیران ثبت‌شده در ربات امکان‌پذیر است؛ لینک پس از استفاده یا انقضا معتبر نیست.</small>
     </div>
-    <div class="login-art" aria-hidden="true"><div class="ticket-art"><b data-organizer>انجمن علمی رباتیک</b><span data-association-hidden>دانشگاه فردوسی</span><i>پنل مدیریت رویدادها، پرداخت و بلیت‌ها</i></div></div>
+    <div class="login-art" aria-hidden="true"><div class="ticket-art"><b data-organizer>انجمن رباتیک</b><span data-association-hidden>دانشگاه فردوسی</span><i>پنل مدیریت رویدادها، پرداخت و بلیت‌ها</i></div></div>
   </section>
   <div id="app" class="app" hidden>
     <aside id="sidebar" class="sidebar">
@@ -39,8 +39,8 @@
         <a href="/admin" class="brand" aria-labelledby="brand-organizer brand-campus">
           <picture class="sidebar-logo-wrap" data-association-hidden><source media="(max-width: 900px)" srcset="/logo-white.svg"><img class="association-logo sidebar-logo" src="/logo.png" alt="" width="56" height="56"></picture>
           <span class="brand-copy">
-            <span class="brand-title" id="brand-organizer" data-organizer>انجمن علمی رباتیک</span>
-            <span class="brand-sub" id="brand-campus" data-association-hidden>دانشگاه فردوسی مشهد</span>
+            <span class="brand-title" id="brand-organizer" data-organizer>انجمن رباتیک</span>
+            <span class="brand-sub" id="brand-campus" data-association-hidden>دانشگاه فردوسی</span>
             <span id="mobile-nav-current" class="mobile-nav-current">نمای کلی</span>
           </span>
         </a>
@@ -81,7 +81,7 @@
     <main id="content" tabindex="-1">
       <header class="page-header">
         <div>
-          <p class="eyebrow" data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</p>
+          <p class="eyebrow" data-organizer>پنل مدیریت انجمن رباتیک دانشگاه فردوسی</p>
           <h1 id="page-title" tabindex="-1">نمای کلی</h1>
         </div>
         <div class="page-header-actions">
@@ -197,9 +197,14 @@
             <fieldset class="form-fieldset">
               <legend>تعرفه و پرداخت</legend>
               <div class="form-grid">
-                <label class="full">مدل قیمت‌گذاری<select name="pricing_mode" id="event-pricing-mode"><option value="fixed">قیمت یکسان برای همه</option><option value="differentiated">قیمت متفاوت برای دانشجوی فردوسی و عموم</option></select></label>
+                <label class="full">مدل قیمت‌گذاری<select name="pricing_mode" id="event-pricing-mode"><option value="fixed">قیمت یکسان برای همه</option><option value="differentiated">قیمت متفاوت برای دانشجوی فردوسی و عموم</option><option value="entrance_year">قیمت متفاوت برای ورودی یک سال و سایر شرکت‌کننده‌ها</option></select></label>
                 <div id="fixed-price-fields" class="event-price-options full"><label><span id="event-price-label">قیمت هر بلیت به تومان</span><input name="price" type="number" min="0" step="1" value="0" required></label></div>
-                <div id="differentiated-price-fields" class="event-price-options full" hidden><label>قیمت هر بلیت برای عموم<input name="public_price" type="number" min="0" step="1" value="0" required></label><label>قیمت هر بلیت برای دانشجوی فردوسی<input name="fum_student_price" type="number" min="0" step="1" value="0" required></label><small class="full">وضعیت دانشجویی از اطلاعات خوداظهاری حساب خوانده می‌شود؛ صحت آن از دانشگاه استعلام نمی‌شود. صفر برای هر تعرفه مجاز است.</small></div>
+                <div id="differentiated-price-fields" class="event-price-options full" hidden>
+                  <label id="event-entrance-year-field" class="full" hidden>سال ورود دانشجویان فردوسی (شمسی)<input name="fum_student_entrance_year" type="text" inputmode="numeric" maxlength="4" placeholder="۱۴۰۵" required disabled></label>
+                  <label><span id="event-public-price-label">قیمت هر بلیت برای عموم (تومان)</span><input name="public_price" type="number" min="0" step="1" value="0" required></label>
+                  <label><span id="event-student-price-label">قیمت هر بلیت برای دانشجوی فردوسی (تومان)</span><input name="fum_student_price" type="number" min="0" step="1" value="0" required></label>
+                  <small class="full">تعرفه از اطلاعات خوداظهاری حساب محاسبه می‌شود. صفر برای هر تعرفه مجاز است.</small>
+                </div>
                 <div class="event-checkboxes full">
                   <label class="check" id="is-paid-label"><input name="is_paid" type="checkbox">رویداد دارای هزینه است</label>
                 </div>
@@ -782,7 +787,7 @@
         </div>
       </section>
 
-      <footer class="main-footer"><span data-organizer>پنل مدیریت انجمن علمی رباتیک دانشگاه فردوسی</span><span>مدیریت رویداد، پرداخت و پذیرش</span></footer>
+      <footer class="main-footer"><span data-organizer>پنل مدیریت انجمن رباتیک دانشگاه فردوسی</span><span>مدیریت رویداد، پرداخت و پذیرش</span></footer>
     </main>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>

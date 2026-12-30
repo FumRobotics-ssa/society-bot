@@ -669,8 +669,9 @@ function eventCard(event, editable) {
   const headBody = el('div', null, 'event-card-head-body');
   headBody.append(el('h3', event.name));
 
+  const entranceYear = event.fum_student_entrance_year;
   const prices = event.pricing_mode === 'differentiated'
-    ? `عموم ${number(event.price)} تومان · فردوسی ${number(event.fum_student_price)} تومان`
+    ? `${entranceYear ? 'سایر شرکت‌کننده‌ها' : 'عموم'} ${number(event.price)} تومان · ${entranceYear ? `فردوسی ورودی ${persianNumber(entranceYear)}` : 'فردوسی'} ${number(event.fum_student_price)} تومان`
     : yes(event.is_paid) && Number(event.price) > 0 ? number(event.price) + ' تومان' : 'رایگان';
   const registrationOpen = yes(event.registration_open);
   const registrationStatus = registrationOpen ? 'رزرو فعال' : yes(event.active) ? 'مهلت ثبت‌نام گذشته' : 'رزرو غیرفعال';
@@ -942,9 +943,10 @@ function editEvent(event = null, { copy = false, trigger = null } = {}) {
   form.elements.namedItem('pending_booking_limit').value = event?.pending_booking_limit ?? '';
   $('team-registration').checked = !copy && yes(event?.team_registration);
   form.elements.namedItem('team_min_members').value = copy ? 1 : event?.team_min_members ?? 1;
-  form.elements.namedItem('pricing_mode').value = event?.pricing_mode || 'fixed';
+  form.elements.namedItem('pricing_mode').value = event?.fum_student_entrance_year ? 'entrance_year' : event?.pricing_mode || 'fixed';
   form.elements.namedItem('public_price').value = event?.price ?? 0;
   form.elements.namedItem('fum_student_price').value = event?.fum_student_price ?? 0;
+  form.elements.namedItem('fum_student_entrance_year').value = event?.fum_student_entrance_year ?? '';
   form.elements.namedItem('active').checked = copy ? false : event ? yes(event.active) : true;
   form.elements.namedItem('is_paid').checked = yes(event?.is_paid);
   const posterUrl = copy ? '' : event?.poster_url || '';
@@ -991,12 +993,18 @@ function updateEventPricingFields() {
   $('event-pricing-mode').disabled = team;
   form.elements.namedItem('is_paid').disabled = team;
   $('event-price-label').textContent = team ? 'هزینهٔ کل تیم به تومان' : 'قیمت هر بلیت به تومان';
-  const differentiated = $('event-pricing-mode').value === 'differentiated';
+  const mode = $('event-pricing-mode').value;
+  const differentiated = mode !== 'fixed';
+  const byEntranceYear = mode === 'entrance_year';
   $('fixed-price-fields').hidden = differentiated;
   $('differentiated-price-fields').hidden = !differentiated;
   $('is-paid-label').hidden = differentiated || team;
   $('fixed-price-fields').querySelectorAll('input').forEach((input) => { input.disabled = differentiated; });
   $('differentiated-price-fields').querySelectorAll('input').forEach((input) => { input.disabled = !differentiated; });
+  $('event-entrance-year-field').hidden = !byEntranceYear;
+  form.elements.namedItem('fum_student_entrance_year').disabled = !byEntranceYear;
+  $('event-public-price-label').textContent = byEntranceYear ? 'قیمت هر بلیت برای سایر شرکت‌کننده‌ها (تومان)' : 'قیمت هر بلیت برای عموم (تومان)';
+  $('event-student-price-label').textContent = byEntranceYear ? 'قیمت هر بلیت برای دانشجویان واجد شرایط (تومان)' : 'قیمت هر بلیت برای دانشجوی فردوسی (تومان)';
 }
 
 function showPlaces() {
@@ -1034,7 +1042,7 @@ function buildOrderViewModel(order) {
   const tariff = isTeam
     ? 'مبلغ کل تیم'
     : order.pricing_group === 'fum_student'
-      ? 'فردوسی (خوداظهاری)'
+      ? `${order.fum_student_entrance_year ? `فردوسی ورودی ${persianNumber(order.fum_student_entrance_year)}` : 'فردوسی'} (خوداظهاری)`
       : order.pricing_group === 'general'
         ? 'عموم'
         : 'یکسان برای همه';
@@ -2280,7 +2288,14 @@ $('event-form').addEventListener('submit', (event) => {
           return;
         }
       }
-      const pricingMode = values.get('pricing_mode') || 'fixed';
+      const selectedPricingMode = values.get('pricing_mode') || 'fixed';
+      const byEntranceYear = selectedPricingMode === 'entrance_year';
+      const pricingMode = byEntranceYear ? 'differentiated' : selectedPricingMode;
+      const entranceYear = byEntranceYear ? String(values.get('fum_student_entrance_year') || '').trim() : null;
+      if (byEntranceYear && !/^(?:13\d{2}|14\d{2}|1500)$/.test(latinNumber(entranceYear))) {
+        reportFormError('سال ورود شمسی را چهاررقمی وارد کنید، مثلاً ۱۴۰۵.', 'event-price-error', form.elements.namedItem('fum_student_entrance_year'));
+        return;
+      }
       const teamRegistration = values.has('team_registration');
       const fixedPaid = teamRegistration || values.has('is_paid');
       const publicPrice = pricingMode === 'differentiated' ? Number(values.get('public_price')) : fixedPaid ? Number(values.get('price')) : 0;
@@ -2297,6 +2312,7 @@ $('event-form').addEventListener('submit', (event) => {
       const isPaid = pricingMode === 'differentiated' ? publicPrice > 0 || studentPrice > 0 : fixedPaid;
       const posterUrl = values.get('poster_url') || '';
       const body = { name, description: String(values.get('description') || '').trim(), place_id: values.get('place_id') ? Number(values.get('place_id')) : null, capacity: cap, max_per_user: Number(values.get('max_per_user')), price: publicPrice, fum_student_price: studentPrice, pricing_mode: pricingMode, poster_url: posterUrl, payment_instructions: String(values.get('payment_instructions') || '').trim(), starts_at: startsAt, ends_at: endsAt, is_paid: isPaid, active: values.has('active') };
+      body.fum_student_entrance_year = entranceYear;
       body.pending_booking_limit = values.get('pending_booking_limit') ? Number(values.get('pending_booking_limit')) : null;
       body.team_registration = teamRegistration;
       body.team_min_members = Number(values.get('team_min_members'));

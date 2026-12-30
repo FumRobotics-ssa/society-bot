@@ -7,6 +7,8 @@ import { parseJalaliYmd, tehranDayStartSeconds } from '../src/finance.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const loginOnly = process.argv.includes('--login-only');
+const demoMarker = 'robotics-society-finance-demo-v1';
+const previousDemoMarker = 'siahe-finance-demo-v1';
 
 const rawDbPath = process.env.DB_PATH;
 if (!rawDbPath) {
@@ -41,7 +43,8 @@ if (loginOnly) {
   }
   const db = createDatabase(dbPath);
   try {
-    const marker = await db.prepare("SELECT marker FROM _finance_demo_marker WHERE marker='siahe-finance-demo-v1'").first().catch(() => null);
+    const marker = await db.prepare('SELECT marker FROM _finance_demo_marker WHERE marker IN (?,?)')
+      .bind(demoMarker, previousDemoMarker).first().catch(() => null);
     if (!marker) {
       console.error('Error: Target database is not a Robotics Society finance demo database.');
       process.exit(1);
@@ -93,7 +96,7 @@ try {
   `);
 
   await db.batch([
-      db.prepare("INSERT INTO _finance_demo_marker(marker, created_at) VALUES('siahe-finance-demo-v1', unixepoch())"),
+      db.prepare('INSERT INTO _finance_demo_marker(marker, created_at) VALUES(?, unixepoch())').bind(demoMarker),
       db.prepare("INSERT INTO places(id, name, address, capacity) VALUES(1, 'تالار مهندسی فردوسی', 'دانشگاه فردوسی مشهد، دانشکده مهندسی', 120)"),
       db.prepare("INSERT INTO users(id, username, first_name, last_name, full_name, phone) VALUES(910001, 'sara_ahmadi', 'سارا', 'احمدی', 'سارا احمدی', '+989151110001')"),
       db.prepare("INSERT INTO users(id, username, first_name, last_name, full_name, phone) VALUES(910002, 'reza_karimi', 'رضا', 'کریمی', 'رضا کریمی', '+989151110002')"),

@@ -108,9 +108,11 @@ test('differentiated pricing migration preserves old events and orders at their 
 test('JSON backup restore preserves ticket token and excludes sessions and admin rights by default', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'robotics-restore-')); const source = join(dir, 'backup.json'), output = join(dir, 'restore.sql');
   const db = createDatabase(); db.exec(schema); const store = new Store(db);
-  await store.upsertUser({ id: 1, phone: '09123456789' }); await store.setAdmin(1, 'admin');
+  await store.upsertUser({ id: 1, phone: '09123456789', profile: { is_fum_student: true, student_number: '0000123456', entrance_year: '1405' } });
+  await store.setAdmin(1, 'admin');
   const endsAt = '2026-12-03T16:00:00+03:30';
-  const event = await store.saveEvent({ name: 'رویداد', capacity: 2, starts_at: '2026-12-03T14:00:00+03:30', ends_at: endsAt });
+  const event = await store.saveEvent({ name: 'رویداد', capacity: 2, starts_at: '2026-12-03T14:00:00+03:30', ends_at: endsAt,
+    pricing_mode: 'differentiated', price: 60000, fum_student_price: 0, fum_student_entrance_year: 1405 });
   const order = await store.reserve(1, event.id, 1, 'x');
   const snapshot = await exportBackup({ DB: db });
   assert.equal(JSON.parse(snapshot).format, 'robotics-society-json');
@@ -120,13 +122,17 @@ test('JSON backup restore preserves ticket token and excludes sessions and admin
   const target = createDatabase(); target.exec(schema); target.exec(readFileSync(output, 'utf8'));
   assert.equal(target.native.prepare('SELECT token FROM tickets').get().token, order.tickets[0].token);
   assert.equal(target.native.prepare('SELECT ends_at FROM events').get().ends_at, endsAt);
+  assert.equal(target.native.prepare('SELECT fum_student_entrance_year FROM events').get().fum_student_entrance_year, 1405);
+  assert.equal(target.native.prepare('SELECT fum_student_entrance_year FROM orders').get().fum_student_entrance_year, 1405);
   assert.match(target.native.prepare('SELECT checkin_code FROM tickets').get().checkin_code, /^[1-9][0-9]{7}$/);
   assert.equal(target.native.prepare('SELECT COUNT(*) AS n FROM admins').get().n, 0);
   const oldSnapshot = JSON.parse(snapshot);
   delete oldSnapshot.tables.events[0].pricing_mode;
   delete oldSnapshot.tables.events[0].fum_student_price;
+  delete oldSnapshot.tables.events[0].fum_student_entrance_year;
   delete oldSnapshot.tables.events[0].ends_at;
   delete oldSnapshot.tables.orders[0].pricing_group;
+  delete oldSnapshot.tables.orders[0].fum_student_entrance_year;
   const oldSource = join(dir, 'pre-pricing-backup.json'), oldOutput = join(dir, 'pre-pricing-restore.sql');
   writeFileSync(oldSource, JSON.stringify(oldSnapshot));
   const oldRestore = spawnSync('python', [fileURLToPath(new URL('../scripts/restore-backup.py', import.meta.url)), oldSource, oldOutput], { encoding: 'utf8' });

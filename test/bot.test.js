@@ -603,6 +603,33 @@ test('the event message receives its poster in place and reuses it until a panel
   assert.equal((await f.store.one("SELECT status FROM outbox WHERE dedupe_key='receipt:fixture:photo'")).status, 'pending');
 });
 
+test('the bot collects a missing entrance year before showing a cohort price', async t => {
+  const f = setup();
+  t.after(() => f.db.close());
+  await f.store.upsertUser({ id: 1, phone: '09123456789', profile: { short_registration: true } });
+  const event = await f.store.saveEvent({ name: 'دوره', capacity: 5, pricing_mode: 'differentiated', price: 60000,
+    fum_student_price: 25000, fum_student_entrance_year: 1405 });
+  await f.send('/start getTicket_' + event.id);
+  await f.click('tariff:y:' + event.id);
+  assert.equal((await f.store.getState(1)).step, 'fum_entrance_year');
+  await f.send('۱۴۰');
+  assert.equal((await f.store.getState(1)).step, 'fum_entrance_year');
+
+  await f.send('١٤٠٥');
+  assert.equal((await f.store.getState(1)).step, 'fum_student_number');
+  await f.send('۰۰۱۲۳۴۵۶۷۸');
+  assert.equal((await f.store.getState(1)).step, 'reserve_quantity');
+  await f.send('۱');
+  const quote = JSON.parse((await f.store.getState(1)).data_json);
+  assert.equal(quote.fum_student_entrance_year, 1405);
+  await f.click('rq:y:' + quote.quote_nonce);
+  const [order] = await f.store.listOrders({ eventId: event.id });
+  assert.equal(order.unit_price, 25000);
+  assert.equal(order.fum_student_entrance_year, 1405);
+  const replies = (await f.store.all("SELECT payload FROM outbox WHERE method='sendMessage'")).map(row => JSON.parse(row.payload).text);
+  assert.ok(replies.some(reply => reply.includes('دانشجویان فردوسی ورودی ۱۴۰۵')));
+});
+
 test('events with student pricing also attach a poster to the tariff selection', async t => {
   const f = setup();
   t.after(() => f.db.close());

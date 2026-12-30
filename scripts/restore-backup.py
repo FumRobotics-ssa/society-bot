@@ -21,8 +21,8 @@ spec.loader.exec_module(legacy)
 BASE_FIELDS = {
     "users": "id username first_name last_name phone profile_json is_deleted created_at updated_at full_name",
     "places": "id name address capacity created_at map_url",
-    "events": "id name description place_id capacity max_per_user is_paid price pricing_mode fum_student_price payment_instructions starts_at ends_at active archived created_at updated_at poster_url confirmation_message registration_closes_at pending_booking_limit team_registration team_min_members",
-    "orders": "id request_key user_id event_id quantity unit_price pricing_group status expires_at receipt_file_id receipt_type receipt_key reviewed_by reviewed_at created_at updated_at team_registration receipt_prompt_id",
+    "events": "id name description place_id capacity max_per_user is_paid price pricing_mode fum_student_price payment_instructions starts_at ends_at active archived created_at updated_at poster_url confirmation_message registration_closes_at pending_booking_limit team_registration team_min_members fum_student_entrance_year",
+    "orders": "id request_key user_id event_id quantity unit_price pricing_group status expires_at receipt_file_id receipt_type receipt_key reviewed_by reviewed_at created_at updated_at team_registration receipt_prompt_id fum_student_entrance_year",
     "tickets": "id token checkin_code legacy_code order_id checked_in_at checked_in_by created_at",
     "admins": "user_id role created_at",
     "audit_log": "id actor_id action target details_json created_at",
@@ -133,11 +133,11 @@ def validate_snapshot(snapshot, include_admins=False):
                     row = {**row, "registration_closes_at": None}
                 if "pending_booking_limit" not in row:
                     row = {**row, "pending_booking_limit": None}
-                row = {"team_registration": 0, "team_min_members": 1, **row}
+                row = {"team_registration": 0, "team_min_members": 1, "fum_student_entrance_year": None, **row}
             if table == "event_question_settings" and isinstance(row, dict) and "max_questions" not in row:
                 row = {**row, "max_questions": 3}
             if table == "orders" and isinstance(row, dict):
-                row = {"pricing_group": "fixed", "team_registration": 0, **row, "receipt_prompt_id": None}
+                row = {"pricing_group": "fixed", "team_registration": 0, "fum_student_entrance_year": None, **row, "receipt_prompt_id": None}
                 if row["team_registration"] and "team_registrations" not in tables:
                     raise ValueError("Restore team orders from an admin/private JSON backup or a full SQL backup")
             if table == "team_registrations" and isinstance(row, dict):

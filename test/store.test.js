@@ -100,6 +100,46 @@ test('differentiated pricing is computed from stored self-reported profile, not 
   assert.equal((await store.getOrder(studentOrder.order.id)).pricing_group, 'fum_student');
 });
 
+test('entrance-year pricing checks eligibility and preserves the booked tariff', async t => {
+  const { store, db, event } = await fixture(t, { capacity: 8 });
+  const updated = await store.saveEvent({
+    pricing_mode: 'differentiated', price: 180000, fum_student_price: 0, fum_student_entrance_year: '۱۴۰۵',
+  }, event.id);
+  assert.equal(updated.fum_student_entrance_year, 1405);
+  await assert.rejects(store.saveEvent({ fum_student_entrance_year: '2026' }, event.id), { code: 'INVALID_INPUT' });
+
+  await store.upsertUser({ id: 1, profile: { is_fum_student: true, entrance_year: ' ١۴٠۵ ', student_number: '0000123456' } });
+  await store.upsertUser({ id: 2, profile: { is_fum_student: true, entrance_year: '۱۴۰۴' } });
+  await store.upsertUser({ id: 3, profile: { is_fum_student: false, entrance_year: '۱۴۰۵' } });
+  await store.upsertUser({ id: 4, profile: { is_fum_student: true, student_number: '0000123456' } });
+  await store.upsertUser({ id: 5, profile: { is_fum_student: true, entrance_year: 1405 } });
+  await assert.rejects(store.quoteOrder(4, event.id, 1), { code: 'ENTRANCE_YEAR_REQUIRED' });
+  await assert.rejects(store.quoteOrder(5, event.id, 1), { code: 'STUDENT_PROFILE_INCOMPLETE' });
+  await assert.rejects(store.quoteOrder(6, event.id, 1), { code: 'ENTRANCE_YEAR_REQUIRED' });
+
+  const special = await store.quoteOrder(1, event.id, 1);
+  assert.equal(special.fum_student_entrance_year, 1405);
+  const { order } = await store.reserve(1, event.id, 1, 'eligible', special);
+  assert.equal(order.status, 'approved');
+  assert.equal(order.unit_price, 0);
+
+  for (const id of [2, 3]) {
+    await assert.rejects(store.reserve(id, event.id, 1, 'forged-' + id, special), { code: 'PRICE_CHANGED' });
+    const result = await store.reserve(id, event.id, 1, 'general-' + id);
+    assert.equal(result.order.unit_price, 180000);
+    assert.equal(result.order.fum_student_entrance_year, null);
+  }
+
+  const batch = db.batch.bind(db);
+  t.mock.method(db, 'batch', async statements => {
+    await store.saveEvent({ fum_student_entrance_year: 1406 }, event.id);
+    return batch(statements);
+  });
+  await assert.rejects(store.reserve(1, event.id, 1, 'stale', special), { code: 'PRICE_CHANGED' });
+  assert.equal((await store.getOrder(order.id)).fum_student_entrance_year, 1405);
+  assert.equal((await store.saveEvent({ pricing_mode: 'fixed' }, event.id)).fum_student_entrance_year, null);
+});
+
 test('incomplete FUM profiles cannot use the student tariff until a 10-digit string is saved', async t => {
   const { store } = await fixture(t);
   const event = await store.saveEvent({ name: 'دانشجویی', capacity: 4, pricing_mode: 'differentiated', price: 100000, fum_student_price: 50000 });
@@ -209,7 +249,7 @@ test('expiry queues one notice for a paid reservation that ran out of time befor
   assert.equal(job.dedupe_key, `receipt-expired:${late.id}`);
   assert.equal(payload.chat_id, 1);
   assert.match(payload.text, /مهلت ارسال رسید برای «تئاتر» تمام شد/);
-  assert.match(payload.text, /پشتیبانی انجمن رباتیک دانشگاه فردوسی مشهد @FUMrs_admin پیام بدهید/);
+  assert.match(payload.text, /پشتیبانی انجمن رباتیک دانشگاه فردوسی @FUMrs_admin پیام بدهید/);
 });
 
 test('receipt belongs to purchaser and duplicate submission does not extend its deadline', async t => {

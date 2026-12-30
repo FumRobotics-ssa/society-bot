@@ -9,6 +9,7 @@ import { handleUpdate } from '../src/bot.js';
 import { createLoginCode, exchangeLogin, digest, SESSION_COOKIE } from '../src/auth.js';
 import { outboxMetricsQuery, processInbox, processOutbox, receiveUpdate, refreshOutboxPressure } from '../src/jobs.js';
 import { receiveTelegram } from '../src/telegram-receiver.js';
+import { createWebRegistrationCode } from '../src/web-registration.js';
 import worker from '../src/worker.js';
 
 const schema = readdirSync(new URL('../migrations/', import.meta.url)).filter(name => name.endsWith('.sql')).sort().map(name => readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8')).join('\n');
@@ -50,6 +51,7 @@ test('configured association displays its own name and disallows university-spec
   const panel=await (await request('/admin')).text();
   assert.match(panel,/data-organizer>Example &lt;Association&gt;/);
   assert.doesNotMatch(panel,/href="\/favicon/);
+  assert.doesNotMatch(panel,/<option value="(?:differentiated|entrance_year)">/);
   const owner=await cookie(db,99);
   const response=await request('/api/events',{method:'POST',headers:{Cookie:owner,Origin:env.PUBLIC_URL},body:JSON.stringify({name:'Other',capacity:1,pricing_mode:'differentiated'})});
   assert.equal(response.status,409);
@@ -131,6 +133,9 @@ test('Telegram web link is event-bound and one-use; web bookings share the reser
   assert.equal((await post(wrong+'/login',{token})).status,401);
   const login=await post(path+'/login',{token});assert.equal(login.status,200);
   const auth=login.headers.get('set-cookie').split(';')[0];
+  assert.match(auth,/^robotics_society_web_registration=/);
+  const previousAuth=auth.replace('robotics_society_web_registration=', 'siahe_web_registration=');
+  assert.equal((await post(path+'/quote',{quantity:1},previousAuth)).status,200);
   assert.equal((await post(path+'/login',{token})).status,401);
   assert.equal((await post(wrong+'/quote',{quantity:1},auth)).status,401);
   assert.equal((await request('/api/me',{headers:{Cookie:auth}})).status,401);
@@ -143,6 +148,45 @@ test('Telegram web link is event-bound and one-use; web bookings share the reser
     const data=await web.value.json(),retry=await post(path+'/reserve',payload,auth);
     assert.equal((await retry.json()).order_id,data.order_id);
   }else assert.equal(bot.status,'fulfilled');
+});
+
+test('a cohort event created in the panel uses the saved entrance year for web registration', async t => {
+  const { db, store, env, request } = fixture();
+  t.after(() => db.close());
+  env.PUBLIC_EVENT_ORGANIZER = 'Fixture';
+  env.PUBLIC_EVENT_BOT_USERNAME = 'FixtureBot';
+  env.VERIFICATION_CHAT = '-10099';
+  const post = (path, data, auth) => request(path, {
+    method: 'POST', headers: { Origin: env.PUBLIC_URL, Cookie: auth || '' }, body: JSON.stringify(data),
+  });
+
+  const eventResponse = await post('/api/events', {
+    name: 'کارگاه ورودی‌ها', capacity: 4, pricing_mode: 'differentiated',
+    price: 60000, fum_student_price: 25000, fum_student_entrance_year: '۱۴۰۵',
+  }, await cookie(db, 99));
+  assert.equal(eventResponse.status, 201);
+  const event = await eventResponse.json();
+  assert.equal(event.fum_student_entrance_year, 1405);
+  const publication = await store.publishEvent(event.id, '');
+  const page = await request('/event/' + publication.slug);
+  assert.match(await page.text(), /سایر شرکت‌کننده‌ها.*دانشجویان فردوسی ورودی ۱۴۰۵/);
+
+  const path = '/api/web-registration/' + publication.slug;
+  await store.upsertUser({ id: 1, phone: '09120000000', profile: { is_fum_student: true, student_number: '0000123456' } });
+  const login = await post(path + '/login', { token: await createWebRegistrationCode(db, 1, event.id) });
+  const auth = login.headers.get('set-cookie').split(';')[0];
+  assert.equal((await post(path + '/quote', { quantity: 1 }, auth)).status, 409);
+
+  await store.upsertUser({ id: 1, profile: { entrance_year: '۱۴۰۵' } });
+  const quote = await (await post(path + '/quote', { quantity: 1 }, auth)).json();
+  assert.equal(quote.total_price, 25000);
+  assert.match(quote.tariff_label, /ورودی ۱۴۰۵/);
+
+  const result = await post(path + '/reserve', { request_id: crypto.randomUUID(), quote }, auth);
+  assert.equal(result.status, 200);
+  const order = await store.getOrder((await result.json()).order_id);
+  assert.equal(order.fum_student_entrance_year, 1405);
+  assert.equal(order.unit_price, 25000);
 });
 
 test('registration form enforces current version and stores answers with the order',async t=>{

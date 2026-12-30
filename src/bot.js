@@ -1,6 +1,6 @@
 import { createLoginCode } from './auth.js';
-import { displayName, neshanUrl, orderAmount, SUPPORT_CONTACT, SUPPORT_STATUSES } from './store.js';
-import { configuredStudentNumberLength, isFumStudent, isValidStudentNumber, normalizeStudentNumber, pricingGroupLabel } from './pricing.js';
+import { DEFAULT_ASSOCIATION_NAME, displayName, neshanUrl, orderAmount, SUPPORT_CONTACT, SUPPORT_STATUSES } from './store.js';
+import { configuredStudentNumberLength, isFumStudent, isValidStudentNumber, normalizeEntranceYear, normalizeStudentNumber, pricingGroupLabel, studentTariffAudience } from './pricing.js';
 import { formatEventSchedule } from '../public/jalali.js';
 import { telegramFetch } from './telegram-api.js';
 import { telegramReceipt } from './telegram-ingress.js';
@@ -113,7 +113,7 @@ function eventTime(value) {
 }
 function eventText(event, { forAdmin = false, includeDescription = true } = {}) {
   const prices = event.pricing_mode === 'differentiated'
-    ? `🎫 قیمت هر بلیت\nعموم: ${money(event.price)} تومان\nدانشجوی فردوسی: ${money(event.fum_student_price)} تومان`
+    ? `🎫 قیمت هر بلیت\n${event.fum_student_entrance_year ? 'سایر شرکت‌کننده‌ها' : 'عموم'}: ${money(event.price)} تومان\n${studentTariffAudience(event.fum_student_entrance_year)}: ${money(event.fum_student_price)} تومان`
     : event.is_paid && Number(event.price) > 0 ? `🎫 ${event.team_registration ? 'هزینهٔ کل تیم' : 'قیمت هر بلیت'}: ${money(event.price)} تومان` : '🎫 ثبت‌نام رایگان است.';
   const address = event.address || event.place_address;
   const mapUrl = neshanUrl(event.place_map_url);
@@ -139,7 +139,7 @@ function orderText(order, prefixName = true) {
     prefixName && `🎫 نام رویداد: ${order.event_name || 'رویداد'}`,
     `وضعیت: ${STATUS[order.status] || order.status}\nشناسه سفارش: ${order.id}`,
     order.team_registration ? `تیم: ${order.team_name}\nتعداد اعضا: ${money(order.quantity)}\nمبلغ کل تیم: ${money(amount)} تومان`
-      : `گروه تعرفه: ${pricingGroupLabel(order.pricing_group)}\nقیمت هر بلیت: ${money(order.unit_price)} تومان\nتعداد بلیت: ${order.quantity}\nمبلغ کل: ${money(amount)} تومان`,
+      : `گروه تعرفه: ${pricingGroupLabel(order.pricing_group, { entranceYear: order.fum_student_entrance_year })}\nقیمت هر بلیت: ${money(order.unit_price)} تومان\nتعداد بلیت: ${order.quantity}\nمبلغ کل: ${money(amount)} تومان`,
   );
 }
 const paymentGuide = (event, order, reply = false) => paragraphs(
@@ -323,17 +323,18 @@ export async function handleUpdate(update, env, store) {
         `🎫 تعرفهٔ ثبت‌نام «${event.name}»`,
         'دانشجوی دانشگاه فردوسی مشهد هستید؟',
       ), { inline_keyboard: [[
-        { text: `دانشجوی فردوسی · ${money(event.fum_student_price)} تومان`, callback_data: `tariff:y:${id}` },
-        { text: `عموم · ${money(event.price)} تومان`, callback_data: `tariff:n:${id}` },
+        { text: event.fum_student_entrance_year ? 'بله، دانشجوی فردوسی هستم' : `دانشجوی فردوسی · ${money(event.fum_student_price)} تومان`, callback_data: `tariff:y:${id}` },
+        { text: event.fum_student_entrance_year ? 'خیر' : `عموم · ${money(event.price)} تومان`, callback_data: `tariff:n:${id}` },
       ]] }, event);
     }
+    if (pricing.requires_entrance_year) return promptFumEntranceYear(event);
     if (pricing.requires_student_number) return promptFumStudentNumber(event.id, false, event);
     if (pricing.unit_price > 0 && !env.VERIFICATION_CHAT) {
       const message = 'ℹ️ ثبت‌نام این رویداد موقتاً بسته است. بخش بررسی پرداخت هنوز آماده نیست.';
       return afterSignup ? transition('idle', {}, message, MENU) : send(message);
     }
     const appliedPrice = event.pricing_mode === 'differentiated' && paragraphs(
-      `تعرفهٔ شما: ${pricingGroupLabel(pricing.pricing_group)}\nقیمت هر بلیت برای شما: ${money(pricing.unit_price)} تومان`,
+      `تعرفهٔ شما: ${pricingGroupLabel(pricing.pricing_group, { entranceYear: event.fum_student_entrance_year })}\nقیمت هر بلیت برای شما: ${money(pricing.unit_price)} تومان`,
       pricing.pricing_group === 'fum_student' && STUDENT_RATE_NOTE,
     );
     const form=await store.getRegistrationForm(event.id);
@@ -404,6 +405,25 @@ export async function handleUpdate(update, env, store) {
   const promptFumStudentNumber = async (eventId = null, chooseStudentTariff = false, event) => transition('fum_student_number',
     { event_id: eventId ? Number(eventId) : null, choose_student_tariff: chooseStudentTariff },
     STUDENT_NUMBER_PROMPT, notFumKeyboard(update.update_id), event);
+  const promptFumEntranceYear = (event, chooseStudentTariff = false) => transition('fum_entrance_year',
+    { event_id: event.id, choose_student_tariff: chooseStudentTariff },
+    'سال ورود شمسی به دانشگاه فردوسی را چهاررقمی بفرستید.\nبرای انصراف، /cancel را بفرستید.', undefined, event);
+  const saveFumEntranceYear = async (value, data) => {
+    const user = await needAccount();
+    if (!user) return;
+    const event = await store.getEvent(data.event_id);
+    if (!event?.registration_open || !event.fum_student_entrance_year || (!data.choose_student_tariff && !isFumStudent(user.profile)))
+      return selectEvent(data.event_id, { afterSignup: true });
+
+    const year = normalizeEntranceYear(value);
+    if (year == null) throw new Error('سال ورود شمسی را چهاررقمی وارد کنید، مثلاً ۱۴۰۵.');
+    const profile = { entrance_year: String(year) };
+    if (data.choose_student_tariff) {
+      Object.assign(profile, { is_fum_student: true, is_student: true, is_mashhad_student: true, university_name: 'دانشگاه فردوسی مشهد' });
+    }
+    await store.upsertUser({ id: from.id, profile });
+    return selectEvent(event.id, { afterSignup: true });
+  };
   const saveFumStudentNumber = async (value, data = {}) => {
     const user = await needAccount();
     if (!user) return;
@@ -457,7 +477,7 @@ export async function handleUpdate(update, env, store) {
     const { file, type } = receipt;
     const order = await store.submitReceipt(orderId, from.id, file.file_id, type, `${updateKey}:receipt`);
     const price = order.team_registration ? `تیم: ${order.team_name}\nتعداد اعضا: ${money(order.quantity)}`
-      : `گروه تعرفه هنگام سفارش: ${pricingGroupLabel(order.pricing_group)}\nتعداد بلیت درخواستی: ${order.quantity}\nتعداد بلیت‌های قبلاً خریداری‌شده: ${await store.countApprovedTickets(from.id, order.event_id)}\nمبلغ هر بلیت مورد انتظار: ${money(order.unit_price)} تومان`;
+      : `گروه تعرفه هنگام سفارش: ${pricingGroupLabel(order.pricing_group, { entranceYear: order.fum_student_entrance_year })}\nتعداد بلیت درخواستی: ${order.quantity}\nتعداد بلیت‌های قبلاً خریداری‌شده: ${await store.countApprovedTickets(from.id, order.event_id)}\nمبلغ هر بلیت مورد انتظار: ${money(order.unit_price)} تومان`;
     const receiptCaption = paragraphs('🧾 رسید در انتظار بررسی', [
       `کد سفارش: ${order.id}`, `شناسه کاربر: ${order.user_id}`, `نام و نام خانوادگی: ${displayName(order) || 'ثبت نشده'}`,
     ].join('\n'), [
@@ -513,7 +533,8 @@ export async function handleUpdate(update, env, store) {
         if (!event?.registration_open || event.pricing_mode !== 'differentiated') {
           await selectEvent(eventId, { afterSignup: true });
         } else if (tariff[1] === 'y') {
-          await promptFumStudentNumber(eventId, true);
+          if (event.fum_student_entrance_year) await promptFumEntranceYear(event, true);
+          else await promptFumStudentNumber(eventId, true);
         } else {
           await store.upsertUser({ id: from.id, profile: { is_fum_student: false } });
           await selectEvent(eventId, { afterSignup: true });
@@ -623,9 +644,9 @@ export async function handleUpdate(update, env, store) {
             await store.setState(from.id, 'idle', { last_update_id: update.update_id });
             return selectEvent(current.event_id);
           }
-          if (error.code === 'STUDENT_PROFILE_INCOMPLETE') {
+          if (['STUDENT_PROFILE_INCOMPLETE', 'ENTRANCE_YEAR_REQUIRED'].includes(error.code)) {
             await answer('اطلاعات حساب را تکمیل کنید');
-            return promptFumStudentNumber(current.event_id);
+            return selectEvent(current.event_id, { afterSignup: true });
           }
           throw error;
         }
@@ -712,6 +733,7 @@ export async function handleUpdate(update, env, store) {
         }
         if (String(state.step).startsWith('signup:')) return await signupStep(state.step.slice(7), text, data, false);
         if (state.step === 'fum_student_number') return await saveFumStudentNumber(text, data);
+        if (state.step === 'fum_entrance_year') return await saveFumEntranceYear(text, data);
         if (state.step === 'choose_event_tariff') return send('تعرفه را از دکمه‌های زیر پیام انتخاب کنید.');
         if (['team_name', 'team_members', 'team_add'].includes(state.step)) {
           if (!rawText) return send('نام را به‌صورت پیام متنی بفرستید.');
@@ -733,7 +755,7 @@ export async function handleUpdate(update, env, store) {
           const quoteNonce = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
           await send(paragraphs(
             '🧾 خلاصهٔ سفارش',
-            `گروه تعرفه: ${pricingGroupLabel(quote.pricing_group)}\nقیمت هر بلیت: ${money(quote.unit_price)} تومان\nتعداد بلیت: ${quote.quantity}\nمبلغ کل: ${money(quote.total_price)} تومان`,
+            `گروه تعرفه: ${pricingGroupLabel(quote.pricing_group, { entranceYear: quote.fum_student_entrance_year })}\nقیمت هر بلیت: ${money(quote.unit_price)} تومان\nتعداد بلیت: ${quote.quantity}\nمبلغ کل: ${money(quote.total_price)} تومان`,
             quote.pricing_group === 'fum_student' && STUDENT_RATE_NOTE,
             'اگر اطلاعات سفارش درست است، «تأیید و رزرو» را بزنید.',
           ), { inline_keyboard: [[{ text: 'تأیید و رزرو', callback_data: `rq:y:${quoteNonce}` }, { text: 'انصراف', callback_data: `rq:n:${quoteNonce}` }]] });
@@ -775,7 +797,7 @@ export async function handleUpdate(update, env, store) {
       if (/^\d+$/.test(eventId)) return await selectEvent(eventId);
       if (arg.startsWith(EVENT_LINK_PREFIX)) return send('⚠️ لینک ثبت‌نام رویداد معتبر نیست.\n\nمی‌توانید رویدادهای فعال را از منوی «رویدادها» ببینید.', MENU);
       if (arg === 'availableEvents') return showEvents();
-      return send(`👋 به ربات ${association||'انجمن علمی رباتیک'} خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.`, MENU);
+      return send(`👋 به ربات ${association||DEFAULT_ASSOCIATION_NAME} خوش آمدید!\n\nبرای دیدن برنامه‌ها، «رویدادها» را بزنید. اگر هنوز حساب ندارید، با /add_account حساب بسازید.\n\nبلیت‌های صادرشده را در «بلیت‌های من» پیدا می‌کنید.`, MENU);
     }
     if (command === 'id') return send(`شناسهٔ تلگرام شما: ${from.id}`);
     if(command==='apply'){

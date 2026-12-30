@@ -1,6 +1,7 @@
 import { formatEventSchedule } from '../public/jalali.js';
 import { eventRegistrationLink } from './bot.js';
 import { neshanUrl } from './store.js';
+import { studentTariffAudience } from './pricing.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -63,7 +64,7 @@ export function renderPublicEvent(event, { organizer, username }) {
   const date = formatEventSchedule(event.starts_at, event.ends_at) || 'زمان برگزاری اعلام نشده است';
   const deadline = event.registration_closes_at && formatEventSchedule(event.registration_closes_at * 1000);
   const cost = event.pricing_mode === 'differentiated'
-    ? `عموم ${currency(event.price)} · دانشجوی فردوسی ${currency(event.fum_student_price)}`
+    ? `${event.fum_student_entrance_year ? 'سایر شرکت‌کننده‌ها' : 'عموم'} ${currency(event.price)} · ${studentTariffAudience(event.fum_student_entrance_year)} ${currency(event.fum_student_price)}`
     : currency(event.is_paid ? event.price : 0);
   const map = neshanUrl(event.place_map_url);
   const open = event.registration_open && !event.full;
