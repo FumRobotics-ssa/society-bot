@@ -17,6 +17,7 @@
     "webhook": "node --env-file-if-exists=.env scripts/webhook.js"
   },
   "dependencies": {
+    "fflate": "0.8.2",
     "jpeg-js": "0.4.4",
     "qrcode-generator": "1.4.4"
   },

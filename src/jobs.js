@@ -2,12 +2,15 @@ import { Store } from './store.js';
 import { handleUpdate, notifyOrder } from './bot.js';
 import { now } from './auth.js';
 import { runBackup } from './backup.js';
+import { registrationBackupForm } from './registration-backup.js';
 import { criticalTelegramUpdate, inspectTelegramBurst, TELEGRAM_PENDING_LIMIT } from './telegram-ingress.js';
 import { telegramFetch } from './telegram-api.js';
 
 const changes = result => result.meta?.changes || 0;
 const receiptDeliveryUnconfirmed = 'Receipt delivery unconfirmed. Review the receipt in the admin panel.';
 const broadcastDeliveryUnconfirmed = 'Telegram delivery unconfirmed';
+const registrationBackupPrefix = 'event-registration-backup:';
+const registrationBackupUnconfirmed = 'Registration backup Telegram delivery unconfirmed';
 const criticalInboxReserve = 32;
 const criticalStreamReserve = 2;
 const outboxSoftLimit = 1024;
@@ -248,7 +251,7 @@ export async function processOutbox(env, limit = 8, lane = null, startBefore = I
     ? `AND (method<>'__broadcast' OR ${outboxHasRoom})` : '';
   for (let i = 0; i < limit && Date.now() < startBefore && !env.JOBS_STOPPING?.(); i++) {
     const at = now();
-    // An expired send lease can mean Telegram already received a receipt or a campaign message.
+    // An expired send lease can mean Telegram already received the message or attachment.
     const job = await env.DB.prepare(`WITH pending AS (
       SELECT id,available_at,created_at FROM outbox ${pendingIndex}
       WHERE status='pending' AND available_at<=? ${laneFilter} ${backpressure}
@@ -263,6 +266,8 @@ export async function processOutbox(env, limit = 8, lane = null, startBefore = I
       SELECT o.id, o.method IN ('sendPhoto','sendDocument') AND COALESCE(o.dedupe_key,'') LIKE 'receipt:%'
         AND (o.status='processing' OR (o.last_error IS NOT NULL AND o.last_error NOT LIKE 'Telegram 429:%')) AS uncertain_receipt,
         o.campaign_id IS NOT NULL AND o.method='sendMessage' AND o.status='processing' AS uncertain_broadcast,
+        o.method='sendDocument' AND COALESCE(o.dedupe_key,'') LIKE '${registrationBackupPrefix}%'
+          AND o.status='processing' AS uncertain_registration_backup,
         c.cancelled_at IS NOT NULL OR (o.campaign_id IS NOT NULL AND o.method='sendMessage' AND NOT EXISTS (
           SELECT 1 FROM users WHERE id=json_extract(o.payload,'$.chat_id') AND is_deleted=0 AND phone<>''
         )) AS cancelled_campaign
@@ -270,21 +275,37 @@ export async function processOutbox(env, limit = 8, lane = null, startBefore = I
     )
     UPDATE outbox SET
       status=CASE WHEN next_job.cancelled_campaign THEN 'cancelled'
-        WHEN next_job.uncertain_receipt OR next_job.uncertain_broadcast THEN 'failed' ELSE 'processing' END,
-      lease_until=CASE WHEN next_job.cancelled_campaign OR next_job.uncertain_receipt OR next_job.uncertain_broadcast THEN 0 ELSE ? END,
-      attempts=attempts + (NOT (next_job.cancelled_campaign OR next_job.uncertain_receipt OR next_job.uncertain_broadcast)),
-      last_error=CASE WHEN next_job.uncertain_receipt THEN ? WHEN next_job.uncertain_broadcast THEN ? ELSE last_error END
+        WHEN next_job.uncertain_receipt OR next_job.uncertain_broadcast OR next_job.uncertain_registration_backup
+          THEN 'failed' ELSE 'processing' END,
+      lease_until=CASE WHEN next_job.cancelled_campaign OR next_job.uncertain_receipt OR next_job.uncertain_broadcast
+        OR next_job.uncertain_registration_backup THEN 0 ELSE ? END,
+      attempts=attempts + (NOT (next_job.cancelled_campaign OR next_job.uncertain_receipt OR next_job.uncertain_broadcast
+        OR next_job.uncertain_registration_backup)),
+      last_error=CASE WHEN next_job.uncertain_receipt THEN ? WHEN next_job.uncertain_broadcast THEN ?
+        WHEN next_job.uncertain_registration_backup THEN ? ELSE last_error END
     FROM next_job WHERE outbox.id=next_job.id ${concurrencyGuard} RETURNING *`)
       .bind(at, ...laneArgs, at, ...laneArgs, at + 90, receiptDeliveryUnconfirmed, broadcastDeliveryUnconfirmed,
+        registrationBackupUnconfirmed,
         ...(env.OUTBOX_LANE_CONCURRENCY ? [at, ...laneArgs, env.OUTBOX_LANE_CONCURRENCY] : [])).first();
     if (!job) return;
     if (job.status !== 'processing') continue;
     const receiptDelivery = job.dedupe_key?.startsWith('receipt:') && ['sendPhoto', 'sendDocument'].includes(job.method);
     const editingPoster = job.method === 'editMessageMedia';
     let payload;
+    let sendingRegistrationBackup = false;
     try {
       if (job.method === '__broadcast') await broadcast(job, env);
-      else if (job.method === '__backup') await runBackup(env, job.id);
+      else if (job.method === 'sendDocument' && job.dedupe_key?.startsWith(registrationBackupPrefix)) {
+        const { event_id } = JSON.parse(job.payload);
+        const form = await registrationBackupForm(env, event_id);
+        if (!form) {
+          await env.DB.prepare("UPDATE outbox SET status='cancelled',lease_until=0 WHERE id=? AND lease_until=?")
+            .bind(job.id,job.lease_until).run();
+          continue;
+        }
+        sendingRegistrationBackup = true;
+        await sendTelegram('sendDocument', env, 25000, form);
+      } else if (job.method === '__backup') await runBackup(env, job.id);
       else if (job.method === '__notify_late_payment') {
         const store = new Store(env.DB);
         const { order_id } = JSON.parse(job.payload);
@@ -342,8 +363,10 @@ export async function processOutbox(env, limit = 8, lane = null, startBefore = I
     } catch (error) {
       const uncertainReceipt = receiptDelivery && !error.permanent && !error.safeToRetry;
       const uncertainBroadcast = job.campaign_id && job.method === 'sendMessage' && !error.permanent && !error.safeToRetry;
+      const uncertainRegistrationBackup = sendingRegistrationBackup && !error.permanent && !error.safeToRetry;
       const posterRetryExhausted = payload?._optionalPoster && (!error.safeToRetry || job.attempts >= 2);
-      const failed = uncertainReceipt || uncertainBroadcast || error.permanent || posterRetryExhausted || job.attempts >= (editingPoster ? 3 : 10);
+      const failed = uncertainReceipt || uncertainBroadcast || uncertainRegistrationBackup || error.permanent || posterRetryExhausted
+        || job.attempts >= (editingPoster ? 3 : 10);
       if (job.method === 'sendPhoto' && payload?._fallbackToText && (error.invalidPhoto || (!error.permanent && !error.safeToRetry))) {
         const { chat_id, caption: text, reply_markup } = payload;
         await env.DB.prepare(`UPDATE outbox SET method='sendMessage',payload=?,status='pending',
@@ -352,11 +375,14 @@ export async function processOutbox(env, limit = 8, lane = null, startBefore = I
         continue;
       }
       const detail = cleanError(error, env);
+      const deliveryError = uncertainReceipt ? `${receiptDeliveryUnconfirmed} ${detail}`
+        : uncertainBroadcast ? `${broadcastDeliveryUnconfirmed}: ${detail}`
+        : uncertainRegistrationBackup ? `${registrationBackupUnconfirmed}: ${detail}` : detail;
       await env.DB.prepare(`UPDATE outbox SET status=CASE WHEN ?='pending' AND EXISTS (
         SELECT 1 FROM broadcast_campaigns WHERE id=outbox.campaign_id AND cancelled_at IS NOT NULL
       ) THEN 'cancelled' ELSE ? END,available_at=?,last_error=? WHERE id=? AND lease_until=?`)
         .bind(failed ? 'failed' : 'pending', failed ? 'failed' : 'pending', now() + Math.max(2, Number(error.retryAfter || Math.min(3600, 2 ** job.attempts * 3))),
-          uncertainReceipt ? `${receiptDeliveryUnconfirmed} ${detail}` : uncertainBroadcast ? `${broadcastDeliveryUnconfirmed}: ${detail}` : detail,
+          deliveryError,
           job.id, job.lease_until).run();
     }
   }
